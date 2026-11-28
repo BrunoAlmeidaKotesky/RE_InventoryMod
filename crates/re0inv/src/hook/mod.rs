@@ -10,6 +10,7 @@ pub mod detour;
 pub mod panel;
 pub mod patch;
 pub mod search;
+pub mod stack;
 
 use std::sync::Mutex;
 
@@ -176,6 +177,17 @@ pub unsafe fn install_all(addresses: &Addresses) -> Hooks {
         addresses.bag_find_item,
         search::find_item_stub as unsafe extern "C" fn() as usize,
         &FIND_ITEM_PROLOGUE,
+    );
+
+    // `sub esp, 8; push ebp; push edi` - five bytes, three whole instructions.
+    const CAN_STACK_PROLOGUE: [u8; 5] = [0x83, 0xEC, 0x08, 0x55, 0x57];
+
+    stack::set_continue(addresses.bag_can_stack_continue);
+    hooks.detour(
+        "Bag::can_stack",
+        addresses.bag_can_stack,
+        stack::can_stack_stub as unsafe extern "C" fn() as usize,
+        &CAN_STACK_PROLOGUE,
     );
 
     // Confirming an item: the saved slot must be a head, never a filler.

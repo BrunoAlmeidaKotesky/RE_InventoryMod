@@ -54,6 +54,15 @@ pub struct Addresses {
     pub bag_find_item: usize,
     /// The fourth instruction of that function, where its prologue ends.
     pub bag_find_item_continue: usize,
+    /// `bool __thiscall(Bag*, int id, int amount)` - whether the piles of
+    /// that item among the six slots have room for the whole amount. Asked
+    /// only by the slot-finding helper `0x004DAFB0` (`call` at `0x004DB0A4`),
+    /// which answers "merge" on a yes; `Bag::add_item` then pours the amount
+    /// in with `0x004DC070`. Its callees `0x004DD470` and `0x004DC880` are
+    /// table lookups that call nothing.
+    pub bag_can_stack: usize,
+    /// The fourth instruction of that function: `mov edi, ecx`.
+    pub bag_can_stack_continue: usize,
 
     /// `Bag* __thiscall(owner)` - the played character's bag. Called by the
     /// panel drawing code every frame, which makes it the one that matters.
@@ -203,6 +212,8 @@ const JAN_2025: Addresses = Addresses {
     menu_confirm_continue: 0x005E_3831,
     bag_find_item: 0x004D_B130,
     bag_find_item_continue: 0x004D_B135,
+    bag_can_stack: 0x004D_BC70,
+    bag_can_stack_continue: 0x004D_BC75,
 
     player_bag: 0x004D_C8E0,
     partner_bag: 0x004D_CA00,
