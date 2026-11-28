@@ -279,6 +279,21 @@ impl Window {
             .count()
     }
 
+    /// Every occupied slot the game cannot see from where the window is.
+    ///
+    /// These are the items a reseed throws away: the game's bag holds the six
+    /// in view and nothing else, so anything listed here exists only in the
+    /// store.
+    pub fn items_out_of_view(&self) -> Vec<Item> {
+        self.store
+            .as_slice()
+            .iter()
+            .enumerate()
+            .filter(|(index, item)| !item.is_empty() && self.visible_slot(*index).is_none())
+            .map(|(_, item)| *item)
+            .collect()
+    }
+
     /// Takes the equipped slot the game holds, as a slot of the current view.
     ///
     /// For a store just rebuilt from the side file: the file does not record
@@ -506,6 +521,23 @@ mod tests {
             window.store_mut().set(i, item(HERB + i as i32));
         }
         window
+    }
+
+    #[test]
+    fn items_out_of_view_are_the_ones_only_the_store_holds() {
+        let mut window = Window::new(12);
+        for (index, id) in [(0, HERB), (5, HERB + 1), (6, HERB + 2), (11, HERB + 3)] {
+            window.store_mut().set(index, item(id));
+        }
+
+        let ids = |window: &Window| -> Vec<i32> {
+            window.items_out_of_view().iter().map(|item| item.id).collect()
+        };
+
+        assert_eq!(ids(&window), [HERB + 2, HERB + 3]);
+
+        window.set_position(6);
+        assert_eq!(ids(&window), [HERB, HERB + 1]);
     }
 
     /// A record is the whole store, empties included. Measuring its length

@@ -445,8 +445,7 @@ extern "C" fn on_load(slot: u32) {
 
         // The game importing its save file calls this for every slot in turn.
         // Nothing is registered at that point, so the wipe above costs
-        // nothing, and the staging below is replaced on the next call; only
-        // the log needs telling apart from a real load.
+        // nothing; what has to be told apart is the log, and the staging.
         let (housekeeping, length) = note_call(&LOAD_RUN, slot);
 
         let mut file = read_file();
@@ -465,28 +464,36 @@ extern "C" fn on_load(slot: u32) {
             }
         }
 
+        // Nothing is staged for a slot the game is only passing over. The
+        // record of the last slot in the sweep used to stay staged when it
+        // was done, harmless while everything staged died a minute later.
+        // A record nobody has asked about now waits for as long as it takes,
+        // and one left behind by the sweep would wait through a new game and
+        // be written into its saves. The first slot of a sweep cannot be
+        // told from a real load when it arrives; the second call clears what
+        // it staged, at the top of this function.
+        if housekeeping {
+            return;
+        }
+
         let Some(data) = file.take(slot as u8) else {
-            if !housekeeping {
-                log_info!("Slot {slot} has nothing recorded beside it; loading as the game saved it.");
-            }
+            log_info!("Slot {slot} has nothing recorded beside it; loading as the game saved it.");
             return;
         };
 
-        if !housekeeping {
-            log_info!(
-                "Loading slot {slot}: {} in the box, {} bag(s) to widen.",
-                occupied(&data.box_items),
-                data.stores.len()
-            );
+        log_info!(
+            "Loading slot {slot}: {} in the box, {} bag(s) to widen.",
+            occupied(&data.box_items),
+            data.stores.len()
+        );
 
-            for store in &data.stores {
-                log_info!(
-                    "  bag +0x{:02X}: the saved six recorded at slot {}, items [{}].",
-                    store.offset,
-                    store.position + 1,
-                    ids(&store.items)
-                );
-            }
+        for store in &data.stores {
+            log_info!(
+                "  bag +0x{:02X}: the saved six recorded at slot {}, items [{}].",
+                store.offset,
+                store.position + 1,
+                ids(&store.items)
+            );
         }
 
         let restores: Vec<Restore> = data
@@ -516,8 +523,10 @@ extern "C" fn on_load(slot: u32) {
 /// restore has matched the loaded save do these reach the box.
 static STAGED_BOX: Mutex<Option<(Vec<Item>, Instant)>> = Mutex::new(None);
 
-/// How long the box waits for a bag to vouch. Mirrors the registry's own
-/// staging lifetime.
+/// How long the box waits for a bag to vouch, counted from the load. The
+/// played character's bag is asked for within moments of it, and that is the
+/// bag that vouches; the registry's own records may wait longer, for a bag
+/// nobody is asking about.
 const BOX_LIFETIME: Duration = Duration::from_secs(60);
 
 fn stage_box(items: Vec<Item>) {

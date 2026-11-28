@@ -267,11 +267,21 @@ pub unsafe fn view_for(owner: usize, offset: usize) -> *mut Bag {
     // put there is newer than anything the store holds, so the store restarts
     // from it rather than overwriting a freshly loaded inventory.
     let changed = entry.mirror != own;
+    let mut set_aside = Vec::new();
     if changed {
+        // What the store held beyond the six the game can see goes with the
+        // reseed. A load puts it back from the side file a moment later; if
+        // nothing does, the line further down names what was lost, because
+        // that is the one thing a "my items vanished" report needs.
+        set_aside = entry.window.items_out_of_view();
+
         log_info!(
-            "Bag at 0x{:08X}+0x{:02X} changed underneath us; reseeding.",
+            "Bag at 0x{:08X}+0x{:02X} changed underneath us; reseeding. \
+             The game's six went from [{}] to [{}].",
             owner,
-            offset
+            offset,
+            show(&entry.mirror.items),
+            show(&own.items)
         );
         entry.reseed(&own);
     }
@@ -286,10 +296,22 @@ pub unsafe fn view_for(owner: usize, offset: usize) -> *mut Bag {
     // over the record, and a scrolled partner lost everything she carried.
     if apply_staged(entry, &own, is_new || changed) {
         entry.publish_after_restore(&own);
-    } else if crate::hook::panel::screen_holds_the_window() {
-        entry.sync();
     } else {
-        entry.sync_for_the_world();
+        if !set_aside.is_empty() {
+            log_warn!(
+                "Bag +0x{:02X}: the game rewrote its six slots and no side record \
+                 answered for it, so {} item(s) kept outside the window are gone: [{}].",
+                offset,
+                set_aside.len(),
+                show(&set_aside)
+            );
+        }
+
+        if crate::hook::panel::screen_holds_the_window() {
+            entry.sync();
+        } else {
+            entry.sync_for_the_world();
+        }
     }
 
     // Keep the game's own bag showing what the view shows. Code that reaches it
@@ -459,7 +481,7 @@ pub fn snapshot() -> Vec<(usize, usize, Vec<Item>)> {
         return Vec::new();
     };
 
-    registry
+    let mut stores: Vec<(usize, usize, Vec<Item>)> = registry
         .entries
         .iter_mut()
         .map(|entry| {
@@ -487,7 +509,54 @@ pub fn snapshot() -> Vec<(usize, usize, Vec<Item>)> {
 
             (entry.offset, position, items)
         })
-        .collect()
+        .collect();
+
+    carry_unseen(&mut stores);
+    stores
+}
+
+/// Adds the records still waiting for a bag nobody has asked about.
+///
+/// A character who is not in the party has no bag as far as the accessors are
+/// concerned: the partner's answers null while there is no partner. The
+/// record loaded for that character then sits staged, unapplied, with no
+/// store to snapshot — and a save written from the live stores alone would
+/// replace the slot's record with one that no longer mentions them. Every
+/// item they carried outside the game's six was lost that way, at the first
+/// save after a load made while the two were apart.
+///
+/// The record is carried exactly as it was loaded. The game's own bag for
+/// that character has not been touched through this mod either, so the six
+/// the game is about to save are the six the record was written against.
+///
+/// Every such record is carried, not one per bag: a file can hold two for the
+/// same offset, and on load each is tried against the game's six. Keeping
+/// only the first would keep whichever happened to be written first, which
+/// is as likely to be the stale one.
+fn carry_unseen(stores: &mut Vec<(usize, usize, Vec<Item>)>) {
+    let Ok(pending) = PENDING.lock() else {
+        return;
+    };
+
+    // Only a live store speaks for its bag. What this loop adds must not
+    // count, or the second record for an offset would be shut out by the
+    // first.
+    let live: Vec<usize> = stores.iter().map(|(offset, _, _)| *offset).collect();
+
+    for staged in pending.iter().filter(|staged| !staged.applied) {
+        let restore = &staged.restore;
+
+        if live.contains(&restore.offset) {
+            continue;
+        }
+
+        log_info!(
+            "Bag +0x{:02X} has not been asked for since the load; its record is \
+             carried into this save as it was.",
+            restore.offset
+        );
+        stores.push((restore.offset, restore.position, restore.items.clone()));
+    }
 }
 
 /// A copy of the bag at `at`, or `None` if that memory is not readable.
@@ -545,12 +614,18 @@ static PENDING_ANY: AtomicBool = AtomicBool::new(false);
 /// The save module reads this to decide the side file belongs to this save.
 static MATCHED: AtomicBool = AtomicBool::new(false);
 
-/// How long a staged restore waits for the game's bag to match it.
+/// How long a staged restore keeps trying once its bag has been looked at.
 ///
 /// The gap being bridged is the game copying the save into its bags, which
 /// takes a loading screen. A record that has not matched by the end of this is
 /// from some other save, and holding it longer only gives it chances to match
 /// the live inventory by coincidence and overwrite it with stale items.
+///
+/// The clock starts at the first offer, not at the load. A record whose bag
+/// nobody has asked for is not failing to match — it has not been compared
+/// with anything. That is the partner's record for as long as the partner is
+/// out of the party, which can be an hour of play; counting from the load
+/// threw it away after a minute, and the partner came back with six slots.
 const STAGED_LIFETIME: Duration = Duration::from_secs(60);
 
 pub struct Restore {
@@ -563,7 +638,8 @@ pub struct Restore {
 /// One staged restore, and what has happened to it so far.
 struct Staged {
     restore: Restore,
-    since: Instant,
+    /// When this record gives up. Unset until it is first offered to a bag.
+    expires: Option<Instant>,
     /// Applied once already. Kept rather than removed: an application before
     /// the game finished copying the save in is overwritten by the reseed that
     /// copy causes, and the answer to that is applying again, not having
@@ -583,7 +659,7 @@ pub fn stage(restores: Vec<Restore>) {
             .into_iter()
             .map(|restore| Staged {
                 restore,
-                since: Instant::now(),
+                expires: None,
                 applied: false,
                 offered: false,
             })
@@ -636,10 +712,21 @@ pub fn restore_matched() -> bool {
 ///   slots match six empty slots — and the copy then reseeds the store,
 ///   undoing the application. The kept record matches again afterwards, and
 ///   the second application is the one that lasts.
-/// - Everything staged expires after `STAGED_LIFETIME`. A record from some
-///   other save never matches during the load, but the live inventory drifts,
-///   and given forever it would eventually coincide — and be overwritten with
-///   stale items mid-session.
+/// - A record expires `STAGED_LIFETIME` after it was first offered. A record
+///   from some other save never matches during the load, but the live
+///   inventory drifts, and given forever it would eventually coincide — and
+///   be overwritten with stale items mid-session. One that was never offered
+///   waits for as long as it takes its bag to be asked for.
+/// - That holds for a record first offered an hour after its load, too: it
+///   is kept for the same minute once applied. Dropping it at once would
+///   close a narrow chance of a second application returning something the
+///   player has just taken out of that bag. It would also remove the only
+///   thing that puts the extra slots back if the game rewrites the bag in
+///   the moments after the two meet again, which is the loss this exists to
+///   prevent. The duplicate is the cheaper mistake.
+/// - Every candidate for the bag has its first offer in the same look, even
+///   when an earlier one matched. Left unoffered, the next would be compared
+///   a look later against the six the first one published, and replace it.
 fn apply_staged(entry: &mut Entry, restored: &Bag, bag_changed: bool) -> bool {
     if !PENDING_ANY.load(Ordering::Acquire) {
         return false;
@@ -650,9 +737,10 @@ fn apply_staged(entry: &mut Entry, restored: &Bag, bag_changed: bool) -> bool {
     };
 
     let mut applied = false;
+    let now = Instant::now();
 
     pending.retain(|staged| {
-        let keep = staged.since.elapsed() < STAGED_LIFETIME;
+        let keep = staged.expires.is_none_or(|at| now < at);
 
         if !keep && !staged.applied {
             log_warn!(
@@ -673,7 +761,16 @@ fn apply_staged(entry: &mut Entry, restored: &Bag, bag_changed: bool) -> bool {
         if !bag_changed && staged.offered {
             continue;
         }
-        staged.offered = true;
+
+        if !staged.offered {
+            staged.offered = true;
+            staged.expires = Some(now + STAGED_LIFETIME);
+        }
+
+        // One record per bag per look; the rest have now been offered too.
+        if applied {
+            continue;
+        }
 
         let restore = &staged.restore;
         let Some(position) =
@@ -683,13 +780,6 @@ fn apply_staged(entry: &mut Entry, restored: &Bag, bag_changed: bool) -> bool {
             // is a handful of lines per load, and the one that explains a
             // restore that never happened: what the game loaded against what
             // the file remembered.
-            let show = |items: &[Item]| -> String {
-                items
-                    .iter()
-                    .map(|item| if item.is_empty() { ".".to_string() } else { item.id.to_string() })
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            };
             log_info!(
                 "Record for bag +0x{:02X} does not match yet: the game's six are [{}], \
                  the record holds [{}] with the saved six recorded at slot {}.",
@@ -726,11 +816,25 @@ fn apply_staged(entry: &mut Entry, restored: &Bag, bag_changed: bool) -> bool {
 
         MATCHED.store(true, Ordering::Relaxed);
         applied = true;
-        break;
     }
 
     PENDING_ANY.store(!pending.is_empty(), Ordering::Release);
     applied
+}
+
+/// Item ids as the log shows them, empties as dots.
+fn show(items: &[Item]) -> String {
+    items
+        .iter()
+        .map(|item| {
+            if item.is_empty() {
+                ".".to_string()
+            } else {
+                item.id.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The items a store holds, for logging.
@@ -862,7 +966,7 @@ pub fn rewind_all() -> usize {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn item(id: i32) -> Item {
@@ -907,5 +1011,280 @@ mod tests {
         let saved = store(&[9, 9, 9, 9, 9, 9]);
 
         assert_eq!(matching_position(&items, 0, &saved), None);
+    }
+
+    // --- The registry itself, against a stand-in for the game's object ---
+    //
+    // These go through `view_for`, the same path an accessor takes, with a
+    // block of memory playing the object that holds the two bags. The
+    // registry and the staging are process-wide, so the tests that touch
+    // them take turns.
+
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    /// Takes the turn. Held for the length of a test that touches the
+    /// registry, in this module or any other.
+    pub(crate) fn serial() -> std::sync::MutexGuard<'static, ()> {
+        SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) const FIRST: usize = 0x20;
+    pub(crate) const SECOND: usize = 0x60;
+
+    /// Big enough for a bag at `+0x60`, aligned like the game's object.
+    #[repr(C, align(4))]
+    struct Owner([u8; 0xA0]);
+
+    /// Starts from nothing staged and nothing registered, and hands back the
+    /// address of a fresh stand-in object. Leaked on purpose: the registry
+    /// keeps addresses, exactly as it does in the game.
+    pub(crate) fn fresh_owner() -> usize {
+        discard_staged();
+        forget_all();
+        set_capacity(12);
+        Box::into_raw(Box::new(Owner([0; 0xA0]))) as usize
+    }
+
+    /// Puts six items in the game's own bag, as a load copying a save in does.
+    pub(crate) fn game_writes(owner: usize, offset: usize, ids: &[i32]) {
+        let mut items = [Item::EMPTY; BAG_SIZE];
+        for (slot, &id) in ids.iter().enumerate() {
+            if id != 0 {
+                items[slot] = item(id);
+            }
+        }
+
+        let bag = Bag {
+            unknown00: 0,
+            items,
+            personal_item: Item::EMPTY,
+            equipped_index: -1,
+        };
+
+        unsafe { write((owner + offset) as *mut Bag, &bag) };
+    }
+
+    /// The bag the game would be handed, asked the way an accessor asks.
+    pub(crate) fn view_of(owner: usize, offset: usize) -> *mut Bag {
+        unsafe { view_for(owner, offset) }
+    }
+
+    /// What the store behind a bag holds, asked the way an accessor asks.
+    fn store_ids(owner: usize, offset: usize) -> Vec<i32> {
+        let view = view_of(owner, offset);
+        with_view(view, |window| {
+            window.store().as_slice().iter().map(|item| item.id).collect()
+        })
+        .unwrap_or_default()
+    }
+
+    fn record(offset: usize, ids: &[i32]) -> Restore {
+        Restore {
+            offset,
+            position: 0,
+            items: store(ids),
+        }
+    }
+
+    /// Moves every running clock forward, as if `by` had passed.
+    fn time_passes(by: Duration) {
+        let mut pending = PENDING.lock().unwrap();
+        for staged in pending.iter_mut() {
+            staged.expires = staged.expires.map(|at| at - by);
+        }
+    }
+
+    fn staged_offsets() -> Vec<usize> {
+        let pending = PENDING.lock().unwrap();
+        pending.iter().map(|staged| staged.restore.offset).collect()
+    }
+
+    /// The report this exists for: the two are apart, the save is loaded, and
+    /// the partner's bag is not asked for until they meet again an hour
+    /// later. The record used to be dropped a minute after the load.
+    #[test]
+    fn a_record_waits_for_a_bag_nobody_has_asked_for() {
+        let _turn = serial();
+        let owner = fresh_owner();
+
+        game_writes(owner, FIRST, &[1, 2, 3, 4, 5, 6]);
+        game_writes(owner, SECOND, &[11, 12, 13, 14, 15, 16]);
+
+        stage(vec![
+            record(FIRST, &[1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0]),
+            record(SECOND, &[11, 12, 13, 14, 15, 16, 17, 18, 19, 0, 0, 0]),
+        ]);
+
+        // Only the played character's bag is asked for.
+        assert_eq!(store_ids(owner, FIRST)[..8], [1, 2, 3, 4, 5, 6, 7, 8]);
+
+        // Far longer than the lifetime goes by, with that bag asked for all
+        // the while, which is what runs the expiry.
+        time_passes(STAGED_LIFETIME * 60);
+        store_ids(owner, FIRST);
+
+        // The partner is back, and so is everything they carried.
+        assert_eq!(
+            store_ids(owner, SECOND)[..9],
+            [11, 12, 13, 14, 15, 16, 17, 18, 19]
+        );
+    }
+
+    /// The protection the lifetime was written for still holds: a record that
+    /// was compared and did not match is gone a minute later, and cannot
+    /// overwrite an inventory that drifts into matching it.
+    #[test]
+    fn a_record_that_was_offered_and_did_not_match_still_expires() {
+        let _turn = serial();
+        let owner = fresh_owner();
+
+        game_writes(owner, FIRST, &[1, 2, 3, 0, 0, 0]);
+        stage(vec![record(FIRST, &[9, 9, 9, 9, 9, 9, 7, 8, 0, 0, 0, 0])]);
+
+        assert_eq!(store_ids(owner, FIRST)[..6], [1, 2, 3, 0, 0, 0]);
+        assert_eq!(staged_offsets(), [FIRST]);
+
+        time_passes(STAGED_LIFETIME * 2);
+        store_ids(owner, FIRST);
+        assert!(staged_offsets().is_empty());
+
+        // The game's six now coincide with the stale record. Nothing comes
+        // back from it.
+        game_writes(owner, FIRST, &[9, 9, 9, 9, 9, 9]);
+        let ids = store_ids(owner, FIRST);
+        assert_eq!(ids[..6], [9, 9, 9, 9, 9, 9]);
+        assert!(ids[6..].iter().all(|&id| id == 0));
+    }
+
+    /// Saving while the two are apart. The live stores alone used to be
+    /// written, which erased the absent character from the slot's record.
+    #[test]
+    fn a_save_carries_the_record_of_a_bag_not_seen_since_the_load() {
+        let _turn = serial();
+        let owner = fresh_owner();
+
+        game_writes(owner, FIRST, &[1, 2, 3, 4, 5, 6]);
+        game_writes(owner, SECOND, &[11, 12, 13, 14, 15, 16]);
+
+        let partner = [11, 12, 13, 14, 15, 16, 17, 18, 19, 0, 0, 0];
+        stage(vec![
+            record(FIRST, &[1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0]),
+            record(SECOND, &partner),
+        ]);
+
+        store_ids(owner, FIRST);
+
+        let saved = snapshot();
+        assert_eq!(saved.len(), 2);
+
+        let (_, position, items) = saved
+            .iter()
+            .find(|(offset, _, _)| *offset == SECOND)
+            .expect("the absent character's record is carried");
+        assert_eq!(*position, 0);
+        assert_eq!(*items, store(&partner));
+
+        // Once the bag is live again it is written from the store, once,
+        // and the store is the whole record, not the game's six.
+        assert_eq!(store_ids(owner, SECOND), partner);
+        let saved = snapshot();
+        assert_eq!(saved.len(), 2);
+
+        let live: Vec<_> = saved.iter().filter(|(offset, _, _)| *offset == SECOND).collect();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].2, store(&partner));
+    }
+
+    /// A file can hold two records for one bag. Both are tried on load, so
+    /// both have to survive a save made while that bag is not being asked
+    /// for; carrying only the first kept whichever was written first.
+    #[test]
+    fn every_record_of_an_unseen_bag_is_carried() {
+        let _turn = serial();
+        let owner = fresh_owner();
+
+        game_writes(owner, FIRST, &[1, 2, 3, 4, 5, 6]);
+
+        let stale = [91, 92, 93, 94, 95, 96, 97, 0, 0, 0, 0, 0];
+        let current = [11, 12, 13, 14, 15, 16, 17, 18, 0, 0, 0, 0];
+        stage(vec![
+            record(FIRST, &[1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0]),
+            record(SECOND, &stale),
+            record(SECOND, &current),
+        ]);
+
+        store_ids(owner, FIRST);
+
+        let carried: Vec<Vec<Item>> = snapshot()
+            .into_iter()
+            .filter(|(offset, _, _)| *offset == SECOND)
+            .map(|(_, _, items)| items)
+            .collect();
+
+        assert_eq!(carried, [store(&stale), store(&current)]);
+    }
+
+    /// Around the load an applied record is kept: the game copies the save
+    /// in after the first match, and the record is what answers the reseed
+    /// that copy causes.
+    #[test]
+    fn an_applied_record_answers_the_copy_that_follows() {
+        let _turn = serial();
+        let owner = fresh_owner();
+
+        game_writes(owner, FIRST, &[1, 2, 3, 4, 5, 6]);
+        stage(vec![record(FIRST, &[1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0])]);
+
+        assert_eq!(store_ids(owner, FIRST)[..8], [1, 2, 3, 4, 5, 6, 7, 8]);
+        store_ids(owner, FIRST);
+        assert_eq!(staged_offsets(), [FIRST]);
+
+        // The copy lands: the game's bag is rewritten behind the mod's back,
+        // first with something else and then with the save's six.
+        game_writes(owner, FIRST, &[1, 2, 3, 0, 0, 0]);
+        assert!(store_ids(owner, FIRST)[6..].iter().all(|&id| id == 0));
+
+        game_writes(owner, FIRST, &[1, 2, 3, 4, 5, 6]);
+        assert_eq!(store_ids(owner, FIRST)[..8], [1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+
+    /// Two records for one bag, both matching. The first wins and stays the
+    /// winner; the second used to be compared a look later against what the
+    /// first had published, and take its place.
+    #[test]
+    fn a_second_matching_record_does_not_replace_the_first_a_look_later() {
+        let _turn = serial();
+        let owner = fresh_owner();
+
+        game_writes(owner, FIRST, &[1, 2, 3, 4, 5, 6]);
+        stage(vec![
+            record(FIRST, &[1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0]),
+            record(FIRST, &[1, 2, 3, 4, 5, 6, 9, 10, 0, 0, 0, 0]),
+        ]);
+
+        assert_eq!(store_ids(owner, FIRST)[..8], [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(store_ids(owner, FIRST)[..8], [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(store_ids(owner, FIRST)[..8], [1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+
+    /// The partner comes back carrying something else than the record
+    /// remembers. Nothing is restored, the live store is what a save writes,
+    /// and the record that did not match is not carried beside it.
+    #[test]
+    fn a_bag_that_changed_while_away_is_saved_as_it_is() {
+        let _turn = serial();
+        let owner = fresh_owner();
+
+        game_writes(owner, SECOND, &[21, 22, 0, 0, 0, 0]);
+        stage(vec![record(SECOND, &[11, 12, 13, 14, 15, 16, 17, 0, 0, 0, 0, 0])]);
+
+        let ids = store_ids(owner, SECOND);
+        assert_eq!(ids[..6], [21, 22, 0, 0, 0, 0]);
+        assert!(ids[6..].iter().all(|&id| id == 0));
+
+        let saved = snapshot();
+        let partner: Vec<_> = saved.iter().filter(|(offset, _, _)| *offset == SECOND).collect();
+        assert_eq!(partner.len(), 1);
+        assert_eq!(partner[0].2[..2], store(&[21, 22])[..]);
     }
 }
