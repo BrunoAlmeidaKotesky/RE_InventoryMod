@@ -215,4 +215,4 @@ if ($LASTEXITCODE -ne 0) { throw "default build failed (exit $LASTEXITCODE)" }
 
 Write-Host ''
 Write-Host "Packages in $dist" -ForegroundColor Cyan
-Write-Host "Publish with: gh release create v$version dist\*.zip --title `"v$version`" --generate-notes" -ForegroundColor DarkGray
+Write-Host "Publish with: gh release create v$version dist\*.zip --title `"v$version`" --notes-file docs\next-release.md" -ForegroundColor DarkGray

@@ -555,18 +555,86 @@ is taken, and a mod that claims it breaks something the player uses.
 
 ## Save file layout
 
-The vanilla file is 2337008 bytes. The shape below is derived from the save code
-in this build, not from any other mod:
+Parsed on 2026-11-28 from a real `data0.bin`: decrypted, re-encrypted to the
+identical bytes, and checked against inventories whose contents were known.
+An earlier version of this section described the save manager's in-memory
+buffer (`0xC8` header, slots, tail) as if it were the file; the sizes added up
+and the reading was wrong.
 
-| Part | Size |
-|---|---|
-| header | `0xC8` = 200 bytes |
-| 20 slots | 20 x `0x1C850` = 2336520 bytes |
-| tail | 488 bytes |
+### Encryption and checksum
 
-`0x1C850` is the per-slot stride, and the slot count comes from a `cmp esi, 0x13`
-bound. The arithmetic closes exactly, which is good evidence but not the same as
-having parsed the file.
+The whole 2337008-byte file is Blowfish in ECB mode. Blocks are eight bytes,
+with each half read as a little-endian word. The tables are the standard ones
+and sit unencrypted in `.rdata`. The key is a 32-character string the game
+passes to its save manager at `0x006132ED` (`push 0x00CE7938; call
+0x008B3CF0`); writing goes through `0x008B3660`, which wraps the file stream in
+a cipher stream (`0x006F9FC0`). The key is not reproduced in this repository;
+`tools/savelab` reads it from the player's own executable.
+
+Because the mode is ECB, an empty stretch of the file encrypts to one repeating
+eight-byte block, which is how the cipher was recognised.
+
+Decrypted:
+
+| Offset | Size | Field |
+|---|---|---|
+| `+0x00` | 4 | `1` |
+| `+0x04` | 4 | `1` |
+| `+0x08` | 4 | bytes in the offset table, `0x58` |
+| `+0x0C` | 20 | SHA-1 of everything from `+0x40`, stored as five little-endian words |
+| `+0x20` | 4 | bytes from `+0x40` to the end |
+| `+0x40` | 88 | 22 offsets from the start of the file, one per object |
+
+The SHA-1 routine is `0x006F9850`; its initial state is kept XORed with
+`0xBEEFF00D` in `.data`, which hides the familiar constants from a search.
+
+### Objects
+
+Each object is `u32 name hash, u32 0xC, u32 size, u32 0` followed by `size`
+bytes. They are sorted by hash, so the slots are not stored in order. The
+names, registered at `0x00613640`, are `VERSION` (4 bytes), `SYSTEMDATA`
+(`0xA8` bytes) and `GAMEDATA%d` for each of the twenty slots (`0x1C850` bytes).
+The hash is the CRC-32 of the name.
+
+In memory the save manager holds the same slots twice: a working copy at
+`this+0xC8 + slot*0x1C850` and the file image at `this+0x23A7C8 +
+slot*0x1C850`. Saving fills the working copy and copies it across; loading
+copies the other way and then hands each part to its owner.
+
+### Inside a slot
+
+From the routine that writes a slot (`0x006136D0`) and the one that reads it
+(`0x006127D0`). Offsets are from the start of the slot's data.
+
+| Offset | Written by / read by | What |
+|---|---|---|
+| `+0x04` | inline | byte from `[0xDCC018]+0x28` |
+| `+0x05` | inline | byte from `[0xDCBE9C]+0x38` |
+| `+0x06` | inline | 0 when the played character's id is not 5 or 7; otherwise 1 or 2 |
+| `+0x07` | inline | byte from `[0xDCBE9C]+0x34` |
+| `+0x08` | inline | whether the byte at `[0xDCBE9C]+0x60` is non-zero |
+| `+0x09` | inline | byte from `[0xDCC06C]+0x40` |
+| `+0x0C` | `0x0059D4A0` / `0x0059D400` | state object `[0xDCBE9C]`: `+0x2C..+0x4F`, `+0x64`, `+0x68` |
+| `+0x38` | `0x0059BA30` / `0x0059B9A0` | manager at `[0xDCC014]` |
+| `+0x154` | `0x004115D0` / `0x004103E0` | manager at `[0xDCC010]` |
+| `+0x1C78C` | `0x004DDDD0` / `0x004DDCE0` | the inventory, `[0xDCBF44]` |
+| `+0x1C808` | `0x004ECBB0` / `0x004ECA20` | the character holder, `[0xDCBF3C]`, 28 bytes |
+| `+0x1C824` | `0x00404340` / `0x00403430` | manager at `[0xDCBF38]` |
+
+The bytes at `+0x04..+0x09` are a summary of the fuller state that follows;
+what each means beyond its source is not established.
+
+The inventory part is the two bags back to back: six items of `(i32 id, i32
+count)`, the personal item, the equipped index. That is 60 bytes each, where
+the bag in memory is 64 — the field in front of the array is not stored.
+
+Loading writes the bags straight into the inventory object (`0x004DDCE0`),
+without going through a bag accessor. This mod sees that as its mirror of the
+game's bag no longer matching.
+
+The character holder's 28 bytes do not say whether a partner is in the party:
+`0x004ECA20` restores five plain fields and one character's two values. Where
+that is recorded has not been found.
 
 ## Save and load patch sites
 
@@ -582,8 +650,10 @@ re0box reference table lists for this build.
 Confirmation: a pattern search for `69 ?? 50 C8 01 00` (`imul reg, 0x1C850`)
 finds fifteen sites in eight functions; these two are the ones inside the
 functions at `0x006136D0` (save) and `0x006127D0` (load), each reached with the
-slot still un-multiplied in its register. The stride times twenty slots plus
-the header is exactly the 2337008 bytes of a vanilla save.
+slot still un-multiplied in its register. Twenty slots at that stride are
+2336320 of the file's 2337008 bytes; the rest is the header, the offset table,
+the object headers and the two small objects described under "Save file
+layout".
 
 Both `imul` sites are six bytes and are replaced by a five-byte jump plus one
 `nop`; the trampolines re-execute the `imul`, which also recreates its flag
@@ -648,6 +718,38 @@ it calls the fatal error routine at `0x00401F50`, which formats a message and
 then writes to address zero on purpose: the process dies with `0xC0000005` at
 `0x00401F78`, `re0hd.exe+0x1F78`. Every "crash" with that offset is one of
 these assertions, not a memory fault.
+
+### Joining an existing pile
+
+For a single-slot item the helper asks one more question before it looks for
+an empty slot:
+
+```asm
+0x004DB09F  push dword ptr [esp+0x18]   ; amount
+0x004DB0A3  push esi                    ; item id
+0x004DB0A4  call 0x004DBC70
+0x004DB0A9  test al, al
+0x004DB0AB  je   short 0x004DB0BA       ; no room: go on to first_empty
+0x004DB0AD  ... mov eax, 0xA            ; room: answer "merge"
+```
+
+`0x004DBC70(bag, id, amount)` adds up, over the six slots, the room left in
+every pile of that item — the limit comes from `0x004DC880`, and `0x004DD470`
+answers `-1` for items that do not pile at all — and says yes when the amount
+fits. On `0xA`, `add_item` calls `0x004DC070` (`0x004DB5CE`), which walks the
+same six slots and pours the amount in.
+
+Neither looks past the six slots of the bag it was handed. Through the window
+that means a pile on another page is not found and the pickup starts a new
+one. `0x004DBC70` has one caller, the helper; the helper is reached from
+`add_item` and from the pickup screen's state machine (`0x005E12BD`, a single
+state change that leads to its own `add_item` at `0x005E1432`). Neither holds
+a slot number across the call, so the hook on `0x004DBC70` may move the
+window to the pile, exactly as `first_empty` may move it for this helper.
+
+Its prologue is `sub esp, 8; push ebp; push edi` — five bytes, three whole
+instructions — and its two callees call nothing, which matters because the
+sweep holds the registry's lock while the original runs.
 
 ### The promise the hooks must keep
 

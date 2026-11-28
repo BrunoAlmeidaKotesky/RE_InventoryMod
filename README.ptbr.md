@@ -69,6 +69,16 @@ lado. `Mod=0` desliga tudo sem desinstalar.
 
 Olhe primeiro o `re0inv.log` na pasta do jogo.
 
+**O mod não faz nada e não existe `re0inv.log`** (ou ele está com data antiga):
+o Windows bloqueou o mod antes de ele iniciar. No Windows 11 costuma ser o
+Smart App Control, que recusa arquivo sem assinatura digital e não avisa. Ele
+não tem exceção por arquivo; o mod só carrega com ele desligado (Segurança do
+Windows > Controle de aplicativos e do navegador > Smart App Control). Essa
+decisão é sua, o mod não tem como contornar.
+
+**Itens somem ao recarregar:** confira se `scripts\re0box.asi` não está na
+pasta do jogo. Os dois mods não funcionam juntos.
+
 Se o jogo travar, não feche na hora. Dê uns 15 segundos: o mod percebe o
 travamento e grava `re0inv_hang.dmp` e `re0inv_hang.txt` ao lado do jogo.
 Sem eles não tenho como saber onde travou. Abra uma

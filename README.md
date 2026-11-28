@@ -69,6 +69,16 @@ the rest scrolls, so the second item can be on any page.
 
 Look at `re0inv.log` in the game folder first.
 
+**The mod does nothing and there is no `re0inv.log` at all** (or it has an old
+date): Windows blocked the mod before it could start. On Windows 11 this is
+usually Smart App Control, which refuses files that are not digitally signed
+and says nothing about it. It has no per-file exception; the mod only loads
+with it turned off (Windows Security > App & browser control > Smart App
+Control). That is your call to make, not something the mod can work around.
+
+**Items vanish when you reload:** check that `scripts\re0box.asi` is not in
+the game folder. The two mods cannot run together.
+
 If the game freezes, don't close it right away. Give it about 15 seconds:
 the mod notices the freeze and writes `re0inv_hang.dmp` and
 `re0inv_hang.txt` next to the game. Without those I can't tell where it got
