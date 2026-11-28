@@ -126,6 +126,9 @@ extern "system" {
 #[link(name = "user32")]
 extern "system" {
     pub fn GetAsyncKeyState(key: i32) -> i16;
+
+    /// The window the user is typing into, or null between activations.
+    pub fn GetForegroundWindow() -> Handle;
 }
 
 /// Left, top, right, bottom, as `GetClientRect` fills it in.

@@ -30,7 +30,10 @@ use crate::debug::probe;
 use crate::game::inventory::{BAG_SIZE, SLOT_TWO_FILLER};
 use crate::hook::panel;
 use crate::store::registry;
-use crate::win32::{GetAsyncKeyState, KEY_PRESSED};
+use crate::win32::{
+    GetAsyncKeyState, GetCurrentProcessId, GetForegroundWindow, GetWindowThreadProcessId,
+    KEY_PRESSED,
+};
 
 const VK_DOWN: i32 = 0x28;
 const VK_S: i32 = 0x53;
@@ -85,6 +88,7 @@ pub fn run(ini: PathBuf, debug_keys: bool) {
 
     let mut command_was_down = [false; COMMAND_KEYS.len()];
     let mut down_was_down = false;
+    let mut was_focused = false;
     let mut cycle_was_down = false;
     let mut box_was_down = false;
     let mut pad_seen = false;
@@ -99,10 +103,19 @@ pub fn run(ini: PathBuf, debug_keys: bool) {
 
     loop {
         crate::debug::hang::beat();
+
+        // Keys read as released while another window has the focus. One that
+        // is still held when the player comes back would look freshly
+        // pressed, so the first look after returning only records what is
+        // down and acts on nothing.
+        let focused = game_has_focus();
+        let returning = focused && !was_focused;
+        was_focused = focused;
+
         for (index, &key) in COMMAND_KEYS.iter().enumerate() {
             let down = pressed(key);
 
-            if down && !command_was_down[index] {
+            if down && !command_was_down[index] && !returning {
                 dispatch_command(key, &ini, debug_keys);
             }
             command_was_down[index] = down;
@@ -189,7 +202,7 @@ pub fn run(ini: PathBuf, debug_keys: bool) {
 
         let down = holding_down(&controller, &mut pad_seen);
 
-        if down && !down_was_down {
+        if down && !down_was_down && !returning {
             try_edge_scroll(cursor);
         }
 
@@ -448,9 +461,36 @@ fn holding_down(controller: &Option<Controller>, pad_seen: &mut bool) -> bool {
     buttons & BUTTON_DPAD_DOWN != 0 || stick < -STICK_THRESHOLD
 }
 
+/// Whether `key` is held, as far as this game is concerned.
+///
+/// `GetAsyncKeyState` answers for the whole desktop, not for a window. Asked
+/// on its own it made the mod act on keys typed into any other program while
+/// the game sat in the background: Page Down in a browser scrolled the
+/// inventory, Home opened the box. A key only counts while the game's own
+/// window is the one being typed into.
 fn pressed(key: i32) -> bool {
+    if !game_has_focus() {
+        return false;
+    }
+
     let state = unsafe { GetAsyncKeyState(key) };
     state as u16 & KEY_PRESSED != 0
+}
+
+/// Whether the foreground window belongs to this process.
+fn game_has_focus() -> bool {
+    // Safety: both calls take no pointers this code has to keep valid; the
+    // window handle is only handed back to the system, never dereferenced.
+    unsafe {
+        let window = GetForegroundWindow();
+        if window.is_null() {
+            return false;
+        }
+
+        let mut owner = 0u32;
+        GetWindowThreadProcessId(window, &mut owner);
+        owner == GetCurrentProcessId()
+    }
 }
 
 fn dispatch_command(key: i32, ini: &Path, debug_keys: bool) {
