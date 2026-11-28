@@ -25,6 +25,10 @@ param(
     [switch]$ItemBox,
     [int]$BoxSlots = 24,
     [switch]$SkipDoors,
+
+    # Save anywhere is on unless this is given. -SaveAnywhere is still
+    # accepted, and changes nothing, so older command lines keep working.
+    [switch]$NoSaveAnywhere,
     [switch]$SaveAnywhere
 )
 
@@ -157,7 +161,7 @@ $ini = $ini -replace '(?m)^DumpText=\d', ("DumpText=" + [int][bool]$DumpText)
 $ini = $ini -replace '(?m)^Probe=\d', ("Probe=" + [int][bool]$Probe)
 $ini = $ini -replace '(?m)^ItemBox=\d', ("ItemBox=" + [int][bool]$ItemBox)
 $ini = $ini -replace '(?m)^SkipDoors=\d', ("SkipDoors=" + [int][bool]$SkipDoors)
-$ini = $ini -replace '(?m)^SaveAnywhere=\d', ("SaveAnywhere=" + [int][bool]$SaveAnywhere)
+$ini = $ini -replace '(?m)^SaveAnywhere=\d', ("SaveAnywhere=" + [int](-not $NoSaveAnywhere))
 Set-Content $iniPath -Value $ini -Encoding utf8
 Write-Host "Installed: $iniPath" -ForegroundColor Green
 

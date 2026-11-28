@@ -13,7 +13,7 @@ of them or only the one you want.
   the series.
 - **Door skip**: removes the door animation between rooms.
 - **Save anywhere**: a key opens the save screen wherever you are, with no
-  typewriter and no ink ribbon. Off by default in the bundle.
+  typewriter and no ink ribbon.
 
 The mod also keeps backups of your save on its own, so a lost item can be
 brought back.
@@ -40,11 +40,11 @@ Download one zip from the
 
 | Zip | What's in it |
 |---|---|
-| `RE0-QoL-Bundle` | All four. Each one can be turned off in `re0inv.ini`; save anywhere starts off. |
+| `RE0-QoL-Bundle` | All four. Each one can be turned off in `re0inv.ini`. |
 | `RE0-InventoryExpansion` | Only the 12 slots |
 | `RE0-ItemBox` | Only the item box |
 | `RE0-DoorSkip` | Only the door skip |
-| `RE0-SaveAnywhere` | Only save anywhere, switched on |
+| `RE0-SaveAnywhere` | Only save anywhere |
 
 Extract it into the game folder, the one with `re0hd.exe` in it (usually
 `C:\Program Files (x86)\Steam\steamapps\common\Resident Evil 0`). That's it.
@@ -71,8 +71,8 @@ the rest scrolls, so the second item can be on any page.
 **Save anywhere.** Press F5, or click both sticks of a controller at the same
 time, and the game's own save screen opens. It only answers while you are
 walking around in control: not during a door, a message or the inventory. No
-ink ribbon is used. In the bundle it is off until you set
-`SaveAnywhere=1` in `re0inv.ini`; `SaveKey` changes the key. The game only has
+ink ribbon is used. `SaveAnywhere=0` in `re0inv.ini` turns it off, and
+`SaveKey` changes the key. The game only has
 names for rooms with a typewriter, so the entry in the save list is labelled
 with the save room you are in, or the last one you were in.
 

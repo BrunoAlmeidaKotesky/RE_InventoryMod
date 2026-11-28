@@ -8,9 +8,8 @@
 #   RE0-DoorSkip            the door skip only
 #   RE0-SaveAnywhere        saving without a typewriter only
 #
-# Save anywhere is in the bundle but switched off there, and on in its own
-# package: someone who downloads only that wants it; someone who downloads
-# everything should choose it.
+# Save anywhere comes switched on wherever it is built in, the bundle
+# included; SaveAnywhere=0 in the ini turns it off.
 #
 # Every package ships the DLL under the same name, re0inv.asi, on purpose:
 # installing one variant over another replaces it, so two variants can never be
@@ -57,9 +56,9 @@ $variants = @(
     @{
         Name = 'RE0-QoL-Bundle'
         Features = 'expanded,itembox,doors,saveanywhere'
-        Ini = @{ Slots = 12; ItemBox = 1; SkipDoors = 1; SaveAnywhere = 0 }
-        Blurb = 'Everything: 12 inventory slots per character, an item box at every typewriter, instant doors, and saving anywhere (off until you set SaveAnywhere=1 in re0inv.ini).'
-        BlurbPt = 'Tudo: 12 slots de inventario por personagem, bau de itens em toda maquina de escrever, portas instantaneas, e salvar em qualquer lugar (desligado ate voce por SaveAnywhere=1 no re0inv.ini).'
+        Ini = @{ Slots = 12; ItemBox = 1; SkipDoors = 1; SaveAnywhere = 1 }
+        Blurb = 'Everything: 12 inventory slots per character, an item box at every typewriter, instant doors, and saving anywhere.'
+        BlurbPt = 'Tudo: 12 slots de inventario por personagem, bau de itens em toda maquina de escrever, portas instantaneas, e salvar em qualquer lugar.'
         Messages = $true
     },
     @{
@@ -154,7 +153,7 @@ HOW TO USE
 - Combine: the first item's row stays on screen while the rest scrolls, so
   the second item can be on any page.
 $(if ($variant.Features -match 'saveanywhere') { "- Save anywhere: press F5, or click both sticks together, and the save
-  screen opens. No ink ribbon. It is on only if SaveAnywhere=1 in re0inv.ini.
+  screen opens. No ink ribbon. SaveAnywhere=0 in re0inv.ini turns it off.
 " })$(if ($variant.Features -ne 'doors') { "- Backups: the mod keeps copies of your save in the re0inv_backups folder.
   If an item disappears, close the game and copy the two files from the
   folder of your choice back: data0.bin to Steam's userdata folder for this
@@ -203,8 +202,7 @@ COMO USAR
 - Combine: a fileira do primeiro item fica na tela enquanto o resto rola,
   entao o segundo item pode estar em qualquer pagina.
 $(if ($variant.Features -match 'saveanywhere') { "- Salvar em qualquer lugar: aperte F5, ou clique os dois analogicos juntos,
-  e a tela de save abre. Sem fita. So fica ligado com SaveAnywhere=1 no
-  re0inv.ini.
+  e a tela de save abre. Sem fita. SaveAnywhere=0 no re0inv.ini desliga.
 " })$(if ($variant.Features -ne 'doors') { "- Backups: o mod guarda copias do seu save na pasta re0inv_backups. Se um
   item sumir, feche o jogo e copie de volta os dois arquivos da pasta que
   escolher: data0.bin para a pasta userdata da Steam deste jogo,

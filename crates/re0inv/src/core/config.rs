@@ -126,7 +126,10 @@ impl Default for Config {
                 keep: DEFAULT_BACKUPS_KEPT,
             },
             save_anywhere: SaveAnywhereConfig {
-                enabled: false,
+                // On wherever it is built in, so an ini from before the
+                // setting existed still gets it. A build without it stays
+                // off rather than warn about a line nobody wrote.
+                enabled: cfg!(feature = "saveanywhere"),
                 key: DEFAULT_SAVE_KEY,
             },
             debug: DebugConfig {
@@ -419,9 +422,9 @@ mod tests {
     }
 
     #[test]
-    fn saving_anywhere_is_off_unless_asked_for_and_backups_are_on() {
+    fn saving_anywhere_is_on_where_it_is_built_in_and_backups_are_on() {
         let cfg = Config::default();
-        assert!(!cfg.save_anywhere.enabled);
+        assert_eq!(cfg.save_anywhere.enabled, cfg!(feature = "saveanywhere"));
         assert!(cfg.backup.enabled);
         assert_eq!(cfg.backup.keep, DEFAULT_BACKUPS_KEPT);
     }
