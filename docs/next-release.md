@@ -39,7 +39,9 @@ the same copy; your `re0inv_saves.bin` stays as it is.
   and the game's own save screen opens: no typewriter, no ink ribbon. It only
   answers while you are walking around in control. In the bundle it is off
   until you set `SaveAnywhere=1` in `re0inv.ini`; it is also a download of
-  its own, already switched on.
+  its own, already switched on. The game only has names for rooms with a
+  typewriter, so the save is listed under the save room you are in, or the
+  last one you were in.
 - **A partner who was away no longer comes back with only six slots.** In the
   part of the game where Billy and Rebecca are separated for a long time,
   what Billy carried in his extra slots could be gone when the two met again.
@@ -64,8 +66,10 @@ the same copy; your `re0inv_saves.bin` stays as it is.
   and asks the room manager at `[0xDCBEB4]` for phase 6 through
   `set_room_phase`. Only while the current phase is 1 and none is pending.
   The key is read on the mod's thread; the two writes are made from inside a
-  bag accessor, on the game's. The label is the one of the slot last loaded
-  or last saved, because the game does not restore that byte on load.
+  bag accessor, on the game's. The label is that of the save room the player
+  is in or was last in, from a table of the twenty-two rooms whose scripts
+  carry `save_point`, and until then that of the slot last loaded; the game
+  does not restore that byte on load.
 - A new package, `RE0-SaveAnywhere`, built with the `saveanywhere` feature
   alone. It installs the accessor hooks with the game's own six slots passed
   straight through, as the item-box-only package already does.
@@ -91,8 +95,9 @@ the same copy; your `re0inv_saves.bin` stays as it is.
 - `core::input`: key state is only read while the foreground window belongs
   to the game's process, and a key held across the return to the game is not
   a fresh press.
-- Log: when a partner leaves and rejoins the party; and, when the game
-  rewrites a bag and no side record answers for it, which items were lost.
+- Log: every line is stamped with the seconds since the game started; when
+  a partner leaves and rejoins the party; and, when the game rewrites a bag
+  and no side record answers for it, which items were lost.
 - Debug only (`Probe=1`): `PartnerUnseen`, toggled by F6.
 - `tools/savelab` reads, edits and swaps the game's save file and the mod's
   side file; `tools/game.ps1` runs the game for a test muted and off the
