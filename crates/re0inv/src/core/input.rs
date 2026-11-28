@@ -44,6 +44,7 @@ const VK_HOME: i32 = 0x24;
 const VK_PAGE_UP: i32 = 0x21;
 const VK_PAGE_DOWN: i32 = 0x22;
 
+const VK_F6: i32 = 0x75;
 const VK_F7: i32 = 0x76;
 const VK_F8: i32 = 0x77;
 const VK_F9: i32 = 0x78;
@@ -51,10 +52,11 @@ const VK_F10: i32 = 0x79;
 const VK_F11: i32 = 0x7A;
 const VK_F12: i32 = 0x7B;
 
-const COMMAND_KEYS: [i32; 9] = [
+const COMMAND_KEYS: [i32; 10] = [
     VK_HOME,
     VK_PAGE_UP,
     VK_PAGE_DOWN,
+    VK_F6,
     VK_F7,
     VK_F8,
     VK_F9,
@@ -81,7 +83,7 @@ pub fn run(ini: PathBuf, debug_keys: bool) {
     #[cfg(feature = "itembox")]
     log_info!("Item box: choose it on the typewriter prompt, or press Home in the inventory.");
     if debug_keys {
-        log_info!("Debug keys: F7 selection scan, F8 remove hooks, F9 scan, F10 narrow, F11 inspect, F12 memory map.");
+        log_info!("Debug keys: F6 partner unseen, F7 selection scan, F8 remove hooks, F9 scan, F10 narrow, F11 inspect, F12 memory map.");
     }
 
     let controller = Controller::load();
@@ -502,6 +504,8 @@ fn dispatch_command(key: i32, ini: &Path, debug_keys: bool) {
         // Everything below is diagnostic and stays behind the config switch.
         _ if !debug_keys => {}
 
+        #[cfg(any(feature = "expanded", feature = "itembox"))]
+        VK_F6 => crate::hook::accessor::toggle_partner_unseen(),
         VK_F7 => crate::debug::selection::report(),
         VK_F8 => unsafe {
             crate::hook::remove_all_installed();

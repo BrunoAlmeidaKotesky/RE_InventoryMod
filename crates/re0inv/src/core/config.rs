@@ -71,6 +71,9 @@ pub struct DebugConfig {
     pub hang_dump: bool,
     /// Value the probe searches for. Re-read on every hotkey press.
     pub probe_value: i32,
+    /// Start with the partner's bag unseen by the store. Only read while the
+    /// probe is enabled; see `hook::accessor::set_partner_unseen`.
+    pub partner_unseen: bool,
 }
 
 impl Default for Config {
@@ -94,6 +97,7 @@ impl Default for Config {
                 probe: false,
                 hang_dump: true,
                 probe_value: 0,
+                partner_unseen: false,
             },
             unreadable: Vec::new(),
         }
@@ -160,6 +164,9 @@ impl Config {
         }
         if let Some(v) = get("probevalue") {
             cfg.debug.probe_value = parse_i32(v).unwrap_or(cfg.debug.probe_value);
+        }
+        if let Some(v) = get("partnerunseen") {
+            cfg.debug.partner_unseen = parse_bool(v, cfg.debug.partner_unseen);
         }
 
         cfg

@@ -180,6 +180,13 @@ fn startup() {
     #[cfg(any(feature = "expanded", feature = "itembox"))]
     install_persistence(detected.as_ref(), &game_dir, code.start..code.end());
 
+    // A debugging switch, and only that: without the probe it stays off
+    // whatever the file says.
+    #[cfg(any(feature = "expanded", feature = "itembox"))]
+    if config.debug.probe && config.debug.partner_unseen {
+        hook::accessor::set_partner_unseen(true);
+    }
+
     log_info!("Initialization complete.");
 
     // Takes over this thread; nothing runs after it. It always runs, because

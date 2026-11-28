@@ -11,10 +11,10 @@
 //! at `+0x20` or `+0x60` of the object it was called on. The two differ only in
 //! which character they ask about.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
-use crate::core::logging::{log_debug, log_warn};
+use crate::core::logging::{log_debug, log_info, log_warn};
 use crate::game::addresses::Addresses;
 use crate::game::call::thiscall0;
 use crate::store::registry;
@@ -126,6 +126,10 @@ extern "C" fn character_bag(owner: usize, character_id: i32, called_from: usize)
             return NO_BAG;
         };
 
+        if partner_unseen() && played_offset().is_some_and(|played| played != offset) {
+            return owner + offset;
+        }
+
         // Safety: the game was about to return this address itself.
         let view = unsafe { registry::view_for(owner, offset) };
 
@@ -176,7 +180,109 @@ extern "C" fn partner_bag(owner: usize, _called_from: usize) -> usize {
     let Some(addresses) = addresses() else {
         return NO_BAG;
     };
-    resolve(owner, addresses.partner_character)
+
+    if partner_unseen() {
+        return games_own_bag(owner, addresses.partner_character);
+    }
+
+    let bag = resolve(owner, addresses.partner_character);
+    note_partner(bag != NO_BAG);
+    bag
+}
+
+// --- A partner the mod does not see, for testing ---
+
+/// While set, questions about the partner's bag are answered with the game's
+/// own bag and the store is never told.
+///
+/// This is what the store experiences while there is no partner in the party:
+/// nothing asks it about that bag. The real thing needs a save from one
+/// particular stretch of the game; this reproduces the store's side of it
+/// anywhere, so a load, a wait, a save and a reload can be run against the
+/// code that handles them. The partner carries on with the six slots the
+/// game has, which is all they would have without the mod.
+///
+/// A debugging switch: `PartnerUnseen` in the configuration sets it at
+/// startup and F6 flips it, both behind `Probe`.
+static PARTNER_UNSEEN: AtomicBool = AtomicBool::new(false);
+
+fn partner_unseen() -> bool {
+    PARTNER_UNSEEN.load(Ordering::Relaxed)
+}
+
+pub fn set_partner_unseen(unseen: bool) {
+    PARTNER_UNSEEN.store(unseen, Ordering::Relaxed);
+
+    if unseen {
+        log_info!(
+            "Debug: the partner's bag is unseen. It is answered with the game's own six \
+             slots and the store is not asked, as when no partner is in the party."
+        );
+    } else {
+        log_info!("Debug: the partner's bag is seen again; the next question about it reaches the store.");
+    }
+}
+
+pub fn toggle_partner_unseen() {
+    set_partner_unseen(!partner_unseen());
+}
+
+/// The address the original accessor would have returned, and nothing else.
+fn games_own_bag(owner: usize, character_getter: usize) -> usize {
+    let result = std::panic::catch_unwind(|| {
+        let Some(addresses) = addresses() else {
+            return NO_BAG;
+        };
+
+        if owner == 0 || !owner.is_multiple_of(4) {
+            return NO_BAG;
+        }
+
+        bag_offset(owner, character_getter, &addresses).map_or(NO_BAG, |offset| owner + offset)
+    });
+
+    result.unwrap_or(NO_BAG)
+}
+
+/// Whether the last answer about the partner's bag was a bag or nothing.
+static PARTNER_ANSWER: AtomicU8 = AtomicU8::new(PARTNER_UNKNOWN);
+/// Changes of that answer written to the log so far.
+static PARTNER_CHANGES: AtomicUsize = AtomicUsize::new(0);
+
+const PARTNER_UNKNOWN: u8 = 0;
+const PARTNER_HERE: u8 = 1;
+const PARTNER_GONE: u8 = 2;
+
+/// Says in the log when the partner's bag starts or stops being answerable.
+///
+/// The original at `0x004DCA00` answers null whenever the holder has no
+/// partner character (`[holder+0x3C]` is zero), and so does this. While that
+/// lasts nothing asks about the partner's store, which is what every report
+/// of a partner coming back with six slots had in common. These lines put
+/// the moment the two part and the moment they meet into the log, next to
+/// whatever the saves and loads in between did.
+fn note_partner(answered: bool) {
+    let now = if answered { PARTNER_HERE } else { PARTNER_GONE };
+
+    if PARTNER_ANSWER.swap(now, Ordering::Relaxed) == now {
+        return;
+    }
+
+    // A handful per session in play; the cap is for a caller that flickers.
+    if PARTNER_CHANGES.fetch_add(1, Ordering::Relaxed) >= 64 {
+        return;
+    }
+
+    // This runs inside the game's call, outside the guard `resolve` has of
+    // its own. Writing a log line is not expected to panic, and must not be
+    // allowed to unwind into the game if it ever does.
+    let _ = std::panic::catch_unwind(|| {
+        if answered {
+            log_info!("The partner's bag is being answered for: a partner is in the party.");
+        } else {
+            log_info!("No partner in the party: the partner's bag answers nothing until one is.");
+        }
+    });
 }
 
 /// Works out which bag was asked for, and answers with this mod's view of it.
