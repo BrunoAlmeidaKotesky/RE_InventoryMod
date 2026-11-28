@@ -2,7 +2,7 @@
 
 *Em português: [README.ptbr.md](README.ptbr.md)*
 
-Three small mods for **Resident Evil 0 HD Remaster** on Steam. Install all
+Four small mods for **Resident Evil 0 HD Remaster** on Steam. Install all
 of them or only the one you want.
 
 - **Inventory expansion**: 12 slots per character instead of 6. The panel
@@ -12,6 +12,11 @@ of them or only the one you want.
 - **Item box**: every typewriter has an item box, like the other games in
   the series.
 - **Door skip**: removes the door animation between rooms.
+- **Save anywhere**: a key opens the save screen wherever you are, with no
+  typewriter and no ink ribbon. Off by default in the bundle.
+
+The mod also keeps backups of your save on its own, so a lost item can be
+brought back.
 
 Nothing in the game folder gets replaced. The extra slots and the box are
 saved in a separate file next to the game (`re0inv_saves.bin`) and the game's
@@ -35,10 +40,11 @@ Download one zip from the
 
 | Zip | What's in it |
 |---|---|
-| `RE0-QoL-Bundle` | All three. Each one can be turned off in `re0inv.ini`. |
+| `RE0-QoL-Bundle` | All four. Each one can be turned off in `re0inv.ini`; save anywhere starts off. |
 | `RE0-InventoryExpansion` | Only the 12 slots |
 | `RE0-ItemBox` | Only the item box |
 | `RE0-DoorSkip` | Only the door skip |
+| `RE0-SaveAnywhere` | Only save anywhere, switched on |
 
 Extract it into the game folder, the one with `re0hd.exe` in it (usually
 `C:\Program Files (x86)\Steam\steamapps\common\Resident Evil 0`). That's it.
@@ -61,6 +67,13 @@ when you close the inventory.
 
 **Combine.** The row with the first item you picked stays on screen while
 the rest scrolls, so the second item can be on any page.
+
+**Save anywhere.** Press F5, or click both sticks of a controller at the same
+time, and the game's own save screen opens. It only answers while you are
+walking around in control: not during a door, a message or the inventory. No
+ink ribbon is used. In the bundle it is off until you set
+`SaveAnywhere=1` in `re0inv.ini`; `SaveKey` changes the key. The entry in the
+save list is labelled with the last area you saved or loaded in.
 
 **Settings** are in `re0inv.ini`. Every setting has a comment next to it.
 `Mod=0` turns everything off without uninstalling.

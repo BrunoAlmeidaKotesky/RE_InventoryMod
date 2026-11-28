@@ -59,6 +59,18 @@ const SAVE_SLOT_SIZE: [u8; 6] = [0x69, 0xFF, 0x50, 0xC8, 0x01, 0x00];
 /// `imul esi, 0x1C850` — the load path's.
 const LOAD_SLOT_SIZE: [u8; 6] = [0x69, 0xF6, 0x50, 0xC8, 0x01, 0x00];
 
+/// The game's save manager, noted by the two trampolines as they run. Its
+/// file image of the twenty slots starts at `+0x23A7C8` (`lea eax,
+/// [edi+0x23A7C8]` at `0x006127E7`).
+static SAVE_MANAGER: AtomicUsize = AtomicUsize::new(0);
+
+/// Where the manager keeps the slots as they are in the file.
+const FILE_IMAGE: usize = 0x23_A7C8;
+/// One slot's size, the stride both hooked `imul`s use.
+const SLOT_BYTES: usize = 0x1_C850;
+/// The byte in a slot that labels it in the save list.
+const SLOT_LABEL: usize = 4;
+
 static SAVE_CONTINUE: AtomicUsize = AtomicUsize::new(0);
 static LOAD_CONTINUE: AtomicUsize = AtomicUsize::new(0);
 static NEW_GAME: AtomicUsize = AtomicUsize::new(0);
@@ -235,7 +247,7 @@ unsafe fn install_new_game(addresses: &Addresses, patches: &mut Vec<Patch>, code
 /// The save and load stubs differ only in which register holds the slot and
 /// which handler hears about it.
 macro_rules! slot_stub {
-    ($name:ident, $register:tt, $handler:ident, $continue_at:ident) => {
+    ($name:ident, $register:tt, $this:tt, $handler:ident, $continue_at:ident) => {
         /// Runs where the game works out where a save slot lives.
         ///
         /// # Safety
@@ -245,6 +257,9 @@ macro_rules! slot_stub {
         #[unsafe(naked)]
         unsafe extern "C" fn $name() {
             core::arch::naked_asm!(
+                // The manager these routines belong to is still in a register
+                // at both sites; noted for reading a slot's label later.
+                concat!("mov dword ptr [{manager}], ", stringify!($this)),
                 "pushad",
                 // Aligned like the other watchers: the handler does real work —
                 // file access, allocation — and compiled Rust may use SSE on
@@ -260,13 +275,16 @@ macro_rules! slot_stub {
                 "jmp dword ptr [{continue_at}]",
                 handler = sym $handler,
                 continue_at = sym $continue_at,
+                manager = sym SAVE_MANAGER,
             )
         }
     };
 }
 
-slot_stub!(save_stub, edi, on_save, SAVE_CONTINUE);
-slot_stub!(load_stub, esi, on_load, LOAD_CONTINUE);
+// Saving: `this` is still in `ecx` at 0x006136D9 (the next instruction is
+// `add edi, ecx`). Loading: 0x006127D6 has moved it to `edi`.
+slot_stub!(save_stub, edi, ecx, on_save, SAVE_CONTINUE);
+slot_stub!(load_stub, esi, edi, on_load, LOAD_CONTINUE);
 
 /// Runs when a new game begins.
 ///
@@ -341,6 +359,12 @@ extern "C" fn on_save(slot: u32) {
                 log_debug!("Save of slot {slot} continues a run of {length}; not recording.");
             }
             return;
+        }
+
+        // Whatever is about to be written as this save's label is where the
+        // player is, as far as the game knows.
+        if let Some(label) = crate::feature::save_anywhere::live_label() {
+            crate::feature::save_anywhere::remember_label(label);
         }
 
         let stores: Vec<StoreData> = registry::snapshot()
@@ -481,6 +505,11 @@ extern "C" fn on_load(slot: u32) {
             return;
         }
 
+        // Forgotten first: a slot whose label is not an area's would
+        // otherwise leave the previous session's in place.
+        crate::feature::save_anywhere::forget_label();
+        remember_label_of(slot);
+
         let Some(data) = file.take(slot as u8) else {
             log_info!("Slot {slot} has nothing recorded beside it; loading as the game saved it.");
             return;
@@ -589,8 +618,23 @@ pub fn settle() {
     }
 }
 
+/// Notes the label of the slot being loaded, read from the manager's image
+/// of the file. Loading does not restore it to where the game keeps it live.
+fn remember_label_of(slot: u32) {
+    let manager = SAVE_MANAGER.load(Ordering::Relaxed);
+    if manager == 0 {
+        return;
+    }
+
+    let at = manager + FILE_IMAGE + slot as usize * SLOT_BYTES + SLOT_LABEL;
+    if let Some([label]) = crate::debug::memory::read_array::<1>(at) {
+        crate::feature::save_anywhere::remember_label(label);
+    }
+}
+
 extern "C" fn on_new_game() {
     let _ = std::panic::catch_unwind(|| {
+        crate::feature::save_anywhere::forget_label();
         registry::discard_staged();
         discard_staged_box();
         crate::hook::panel::forget_menu();

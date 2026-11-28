@@ -2,8 +2,8 @@
 
 *In English: [README.md](README.md)*
 
-Três mods pequenos para **Resident Evil 0 HD Remaster** na Steam. Instale
-os três ou só o que você quiser.
+Quatro mods pequenos para **Resident Evil 0 HD Remaster** na Steam. Instale
+todos ou só o que você quiser.
 
 - **Inventário expandido**: 12 slots por personagem em vez de 6. O painel
   continua mostrando 6 de cada vez, você rola para ver o resto. A quantidade
@@ -12,6 +12,11 @@ os três ou só o que você quiser.
 - **Baú de itens**: toda máquina de escrever tem um baú, como nos outros
   jogos da série.
 - **Portas instantâneas**: tira a animação de porta entre as salas.
+- **Salvar em qualquer lugar**: uma tecla abre a tela de save onde você
+  estiver, sem máquina de escrever e sem fita. Vem desligado no bundle.
+
+O mod também guarda backups do seu save sozinho, para dar para recuperar um
+item perdido.
 
 Nada na pasta do jogo é substituído. Os slots extras e o baú ficam salvos
 num arquivo separado ao lado do jogo (`re0inv_saves.bin`) e os saves do jogo
@@ -35,10 +40,11 @@ Baixe um zip da
 
 | Zip | O que tem dentro |
 |---|---|
-| `RE0-QoL-Bundle` | Os três. Cada um pode ser desligado no `re0inv.ini`. |
+| `RE0-QoL-Bundle` | Os quatro. Cada um pode ser desligado no `re0inv.ini`; salvar em qualquer lugar vem desligado. |
 | `RE0-InventoryExpansion` | Só os 12 slots |
 | `RE0-ItemBox` | Só o baú |
 | `RE0-DoorSkip` | Só as portas instantâneas |
+| `RE0-SaveAnywhere` | Só o salvar em qualquer lugar, já ligado |
 
 Extraia na pasta do jogo, a que tem o `re0hd.exe` (normalmente
 `C:\Program Files (x86)\Steam\steamapps\common\Resident Evil 0`). Só isso.
@@ -61,6 +67,13 @@ também abre. Ele fecha junto com o inventário.
 
 **Combinar.** A fileira do primeiro item que você escolheu fica na tela
 enquanto o resto rola, então o segundo item pode estar em qualquer página.
+
+**Salvar em qualquer lugar.** Aperte F5, ou clique os dois analógicos do
+controle ao mesmo tempo, e a tela de save do próprio jogo abre. Só responde
+enquanto você está andando com o controle do personagem: não durante porta,
+mensagem ou inventário. Não gasta fita. No bundle fica desligado até
+você pôr `SaveAnywhere=1` no `re0inv.ini`; `SaveKey` troca a tecla. A entrada
+na lista de saves leva o nome da última área em que você salvou ou carregou.
 
 **Configurações** ficam no `re0inv.ini`. Cada opção tem um comentário do
 lado. `Mod=0` desliga tudo sem desinstalar.

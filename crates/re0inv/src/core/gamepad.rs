@@ -137,3 +137,169 @@ impl Controller {
 /// Silences the unused warning for a type only used through a raw pointer.
 #[allow(dead_code)]
 fn _unused(_: *mut c_void) {}
+
+/// How long a stick click waits to see whether the other stick follows.
+pub const CHORD_WINDOW: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// What the stick clicks amount to on one look at the controller.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StickClicks {
+    /// The left stick was clicked on its own.
+    pub left: bool,
+    /// The right stick was clicked on its own.
+    pub right: bool,
+    /// Both were clicked together.
+    pub both: bool,
+}
+
+/// Tells one stick clicked from both clicked together.
+///
+/// Each stick has an action of its own, and the two together are a third. A
+/// player pressing both never lands them on the same look, so acting on the
+/// first press at once would run that stick's own action every time the pair
+/// was meant. A lone click is therefore held back for `CHORD_WINDOW`; if the
+/// other stick comes down inside it, the pair is reported and neither single
+/// is. With no pair to watch for, nothing is held back.
+#[derive(Default)]
+pub struct Sticks {
+    left_was_down: bool,
+    right_was_down: bool,
+    left_since: Option<std::time::Instant>,
+    right_since: Option<std::time::Instant>,
+    pair_reported: bool,
+}
+
+impl Sticks {
+    /// `watch_for_pair` says whether both together mean anything right now.
+    pub fn look(
+        &mut self,
+        left_down: bool,
+        right_down: bool,
+        now: std::time::Instant,
+        watch_for_pair: bool,
+    ) -> StickClicks {
+        let mut clicks = StickClicks::default();
+        let window = if watch_for_pair { CHORD_WINDOW } else { std::time::Duration::ZERO };
+
+        if left_down && !self.left_was_down {
+            self.left_since = Some(now);
+        }
+        if right_down && !self.right_was_down {
+            self.right_since = Some(now);
+        }
+        self.left_was_down = left_down;
+        self.right_was_down = right_down;
+
+        if watch_for_pair && left_down && right_down {
+            if !self.pair_reported {
+                self.pair_reported = true;
+                clicks.both = true;
+            }
+            // Whatever either was waiting to do alone, it was half of this.
+            self.left_since = None;
+            self.right_since = None;
+            return clicks;
+        }
+
+        if !left_down && !right_down {
+            self.pair_reported = false;
+        }
+
+        // A stick still held after the pair is not a new click of its own.
+        if self.pair_reported {
+            self.left_since = None;
+            self.right_since = None;
+            return clicks;
+        }
+
+        if self.left_since.is_some_and(|since| now.duration_since(since) >= window) {
+            self.left_since = None;
+            clicks.left = true;
+        }
+        if self.right_since.is_some_and(|since| now.duration_since(since) >= window) {
+            self.right_since = None;
+            clicks.right = true;
+        }
+
+        clicks
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    const LEFT: StickClicks = StickClicks { left: true, right: false, both: false };
+    const RIGHT: StickClicks = StickClicks { left: false, right: true, both: false };
+    const BOTH: StickClicks = StickClicks { left: false, right: false, both: true };
+    const NOTHING: StickClicks = StickClicks { left: false, right: false, both: false };
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    #[test]
+    fn with_no_pair_to_watch_for_a_click_acts_at_once() {
+        let mut sticks = Sticks::default();
+        let t = Instant::now();
+
+        assert_eq!(sticks.look(false, true, t, false), RIGHT);
+        // Held: one click, not one per look.
+        assert_eq!(sticks.look(false, true, t + ms(40), false), NOTHING);
+        assert_eq!(sticks.look(false, false, t + ms(80), false), NOTHING);
+        assert_eq!(sticks.look(true, false, t + ms(120), false), LEFT);
+    }
+
+    #[test]
+    fn a_lone_click_acts_once_the_other_stick_has_not_followed() {
+        let mut sticks = Sticks::default();
+        let t = Instant::now();
+
+        assert_eq!(sticks.look(true, false, t, true), NOTHING);
+        assert_eq!(sticks.look(true, false, t + ms(80), true), NOTHING);
+        assert_eq!(sticks.look(true, false, t + CHORD_WINDOW, true), LEFT);
+        assert_eq!(sticks.look(true, false, t + CHORD_WINDOW + ms(40), true), NOTHING);
+    }
+
+    /// A quick tap, released before the wait is over, still counts.
+    #[test]
+    fn a_tap_shorter_than_the_wait_is_not_lost() {
+        let mut sticks = Sticks::default();
+        let t = Instant::now();
+
+        assert_eq!(sticks.look(false, true, t, true), NOTHING);
+        assert_eq!(sticks.look(false, false, t + ms(40), true), NOTHING);
+        assert_eq!(sticks.look(false, false, t + CHORD_WINDOW, true), RIGHT);
+    }
+
+    /// The case the wait exists for: the second stick a moment after the
+    /// first. One pair, and neither stick's own action.
+    #[test]
+    fn both_together_are_the_pair_and_nothing_else() {
+        let mut sticks = Sticks::default();
+        let t = Instant::now();
+
+        assert_eq!(sticks.look(true, false, t, true), NOTHING);
+        assert_eq!(sticks.look(true, true, t + ms(80), true), BOTH);
+        // Held: reported once.
+        assert_eq!(sticks.look(true, true, t + ms(120), true), NOTHING);
+        // One let go first: the other is not a click of its own.
+        assert_eq!(sticks.look(true, false, t + ms(400), true), NOTHING);
+        assert_eq!(sticks.look(false, false, t + ms(440), true), NOTHING);
+        // And nothing left over fires later.
+        assert_eq!(sticks.look(false, false, t + ms(900), true), NOTHING);
+    }
+
+    #[test]
+    fn after_a_pair_the_sticks_work_alone_again() {
+        let mut sticks = Sticks::default();
+        let t = Instant::now();
+
+        sticks.look(true, true, t, true);
+        sticks.look(false, false, t + ms(100), true);
+
+        assert_eq!(sticks.look(false, true, t + ms(200), true), NOTHING);
+        assert_eq!(sticks.look(false, true, t + ms(200) + CHORD_WINDOW, true), RIGHT);
+    }
+}

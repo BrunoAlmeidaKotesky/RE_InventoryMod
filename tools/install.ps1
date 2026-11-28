@@ -24,7 +24,8 @@ param(
     # The optional features, off unless asked for.
     [switch]$ItemBox,
     [int]$BoxSlots = 24,
-    [switch]$SkipDoors
+    [switch]$SkipDoors,
+    [switch]$SaveAnywhere
 )
 
 $ErrorActionPreference = 'Stop'
@@ -156,6 +157,7 @@ $ini = $ini -replace '(?m)^DumpText=\d', ("DumpText=" + [int][bool]$DumpText)
 $ini = $ini -replace '(?m)^Probe=\d', ("Probe=" + [int][bool]$Probe)
 $ini = $ini -replace '(?m)^ItemBox=\d', ("ItemBox=" + [int][bool]$ItemBox)
 $ini = $ini -replace '(?m)^SkipDoors=\d', ("SkipDoors=" + [int][bool]$SkipDoors)
+$ini = $ini -replace '(?m)^SaveAnywhere=\d', ("SaveAnywhere=" + [int][bool]$SaveAnywhere)
 Set-Content $iniPath -Value $ini -Encoding utf8
 Write-Host "Installed: $iniPath" -ForegroundColor Green
 

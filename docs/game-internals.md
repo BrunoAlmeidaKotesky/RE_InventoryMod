@@ -664,6 +664,65 @@ lies inside the game's code section.
 The mod's own data goes to `re0inv_saves.bin` beside the executable — the
 game's `data0.bin` is never written.
 
+## Opening the save screen
+
+Read on 2026-11-28 for the save-anywhere feature.
+
+The room manager lives at the global `0x00DCBEB4` (the accessor at
+`0x00402500` reads it). Its phases are a small stack at `+0xB8`:
+
+| Offset | Field |
+|---|---|
+| `+0x14` | the current phase |
+| `+0x18` | the phase asked for, or `-1` |
+| `+0x1C..` | the phases to go back to |
+| `+0x3C` | how many of those there are |
+
+`set_room_phase` (`0x00610E00`) is `add ecx, 0xB8; jmp 0x0060A340`, and all
+that does is push the current or pending phase onto the stack and record the
+new one as pending. `0x0060D780` is the matching getter: `add ecx, 0xB8; jmp
+0x008EDBB0`, which returns `+0x14`.
+
+Phases seen as immediates at the call sites: 1 is the game in play (the
+routine at `0x0054F620` shows a message only after `cmp eax, 1` on the
+getter's answer), 2 a message, 4 a door, 5 the inventory, 6 the save screen;
+9, `0xA` to `0x11`, `0x14` and `0x15` are set by scripts and by the player's
+own code and have not been named.
+
+The message routine at `0x0054F620` is the game's own test of whether the
+player may be interrupted. After `cmp eax, 1` on the current phase it
+consults five more objects, each skipped when its global is null, and gives
+up if any says busy:
+
+| Global | Busy when | Through |
+|---|---|---|
+| `0xDCBEB0` | `[[obj+0x24]+0x14] != 8` | `0x005FC6F0`, `0x005FB230` |
+| `0xDCBEB8` | `[obj+0x44]` is not 5, unless it and `[obj+0x48]` are both `-1` | `0x00551CA0` |
+| `0xDCBEA0` | the byte at `[[obj+0x20]+0x280]` is set | `0x005A7670` |
+| `0xDCBEBC` | the byte at `[obj+0x678]` is set | inline |
+| `0xDCBEA4` | bit 10 of `[[obj+0x20]+0xC]` is set | inline |
+
+None of the five has been named. Whether every scripted sequence trips one
+of them is not established.
+
+Two places ask for phase 6, and both do the same thing first:
+
+```asm
+; the typewriter, after "yes"          ; the save offered at the end of the game
+0x0057AE0C  call 0x00405120            0x0057F4F4  mov eax, [0xDCC018]
+0x0057AE1B  mov  [eax+0x28], bl        0x0057F519  mov byte ptr [eax+0x28], 0xC
+0x0057AE22  push 6                     0x0057F542  push 6
+0x0057AE36  call 0x00610E00            0x0057F544  call 0x00610E00
+```
+
+The byte at `[0xDCC018]+0x28` is the one the slot writer copies to `+4` of
+the slot. The typewriter's value comes from its script (`0x0057CCC0` reads it
+at the top of the routine); the saves at hand carry 1 for one made on the
+train and 4 for one made in the training facility. Apart from the slot
+writer, every reader of the live byte only compares it with `0x0C`. No code
+writes it back on load: the only register write to it in the whole image is
+the typewriter's.
+
 ## Partner-half navigation (inventory phase 7)
 
 The inventory state machine at `0x005E1D10` dispatches on `menu+0x294`. Phase 7

@@ -8,7 +8,7 @@
 // The doors-only build compiles the accessor and store machinery but installs
 // none of it; the linker strips what nothing reaches. Warning about each unused
 // piece would mean scattering cfg through code the other builds exercise fully.
-#![cfg_attr(not(any(feature = "expanded", feature = "itembox")), allow(dead_code))]
+#![cfg_attr(not(any(feature = "expanded", feature = "itembox", feature = "saveanywhere")), allow(dead_code))]
 
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -19,7 +19,7 @@ use crate::win32::{
 };
 
 mod core;
-#[cfg(any(feature = "expanded", feature = "itembox"))]
+#[cfg(any(feature = "expanded", feature = "itembox", feature = "saveanywhere"))]
 mod save;
 mod debug;
 mod feature;
@@ -163,7 +163,7 @@ fn startup() {
 
     // The accessor and panel hooks serve both the extra slots and the box; a
     // doors-only build patches neither, and neither needs saving.
-    #[cfg(any(feature = "expanded", feature = "itembox"))]
+    #[cfg(any(feature = "expanded", feature = "itembox", feature = "saveanywhere"))]
     install_hooks(detected.as_ref());
 
     // The prompt archives are built here, from the player's own files, so a
@@ -177,12 +177,12 @@ fn startup() {
 
     // Last, and always. Everything above only matters while the process is
     // running; this is what stops the player losing it when they stop playing.
-    #[cfg(any(feature = "expanded", feature = "itembox"))]
+    #[cfg(any(feature = "expanded", feature = "itembox", feature = "saveanywhere"))]
     install_persistence(detected.as_ref(), &game_dir, code.start..code.end());
 
     // Copies of the save, for the day something goes missing anyway. Only
     // file copies on this thread, so it runs whatever the build is.
-    #[cfg(any(feature = "expanded", feature = "itembox"))]
+    #[cfg(any(feature = "expanded", feature = "itembox", feature = "saveanywhere"))]
     if config.backup.enabled {
         save::backup::configure(&game_dir, game_dir.join("re0inv_saves.bin"), config.backup.keep);
     } else {
@@ -191,7 +191,7 @@ fn startup() {
 
     // A debugging switch, and only that: without the probe it stays off
     // whatever the file says.
-    #[cfg(any(feature = "expanded", feature = "itembox"))]
+    #[cfg(any(feature = "expanded", feature = "itembox", feature = "saveanywhere"))]
     if config.debug.probe && config.debug.partner_unseen {
         hook::accessor::set_partner_unseen(true);
     }
@@ -208,7 +208,7 @@ fn startup() {
 /// Writing a jump into whatever happens to sit at an address in some other
 /// build is how a mod corrupts a save. Doing nothing is always the safer
 /// failure.
-#[cfg(any(feature = "expanded", feature = "itembox"))]
+#[cfg(any(feature = "expanded", feature = "itembox", feature = "saveanywhere"))]
 fn install_hooks(build: Option<&Build>) {
     let Some(build) = build else {
         log_warn!("Build unknown, so nothing will be patched.");
@@ -247,7 +247,7 @@ fn install_features(build: Option<&Build>, config: &Config) {
 /// This is not behind a switch. Turning the extra slots off while a save has
 /// items in them is exactly when the data has to be read and written back
 /// untouched, rather than quietly dropped.
-#[cfg(any(feature = "expanded", feature = "itembox"))]
+#[cfg(any(feature = "expanded", feature = "itembox", feature = "saveanywhere"))]
 fn install_persistence(build: Option<&Build>, game_dir: &Path, code: std::ops::Range<usize>) {
     let Some(addresses) = build.and_then(addresses::for_build) else {
         log_warn!("No verified addresses for this build, so nothing will be saved or loaded.");
@@ -296,7 +296,7 @@ fn lock_states() -> Vec<(&'static str, &'static str)> {
     states.extend(store::registry::lock_states());
     states.extend(hook::panel::lock_states());
     states.extend(feature::item_box::lock_states());
-    #[cfg(any(feature = "expanded", feature = "itembox"))]
+    #[cfg(any(feature = "expanded", feature = "itembox", feature = "saveanywhere"))]
     states.extend(save::lock_states());
     states
 }

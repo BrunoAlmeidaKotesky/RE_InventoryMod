@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::core::gamepad::{
-    Controller, BUTTON_DPAD_DOWN, BUTTON_LEFT_THUMB, BUTTON_RIGHT_THUMB,
+    Controller, Sticks, BUTTON_DPAD_DOWN, BUTTON_LEFT_THUMB, BUTTON_RIGHT_THUMB,
 };
 use crate::core::logging::{log_debug, log_info};
 use crate::debug::probe;
@@ -91,8 +91,8 @@ pub fn run(ini: PathBuf, debug_keys: bool) {
     let mut command_was_down = [false; COMMAND_KEYS.len()];
     let mut down_was_down = false;
     let mut was_focused = false;
-    let mut cycle_was_down = false;
-    let mut box_was_down = false;
+    let mut sticks = Sticks::default();
+    let mut save_was_down = false;
     let mut pad_seen = false;
 
     let mut last_cursor: Option<i32> = None;
@@ -216,26 +216,39 @@ pub fn run(ini: PathBuf, debug_keys: bool) {
         // Reading the cursor to know when the player is pressing against the
         // bottom row is the nicer behaviour and it is kept, but it depends on
         // the cursor field and on our own reading of the pad. This does not.
-        let cycle = buttons & BUTTON_RIGHT_THUMB != 0;
-        if cycle && !cycle_was_down {
+        //
+        // Clicking the left stick shows the box, the same as Home does. Both
+        // together ask for a save, when saving anywhere is on; a click then
+        // waits a moment to see whether it is half of that.
+        let save_key = crate::feature::save_anywhere::key();
+        let clicks = sticks.look(
+            buttons & BUTTON_LEFT_THUMB != 0,
+            buttons & BUTTON_RIGHT_THUMB != 0,
+            std::time::Instant::now(),
+            save_key.is_some(),
+        );
+        if clicks.right {
             scroll_or_wrap();
         }
-        cycle_was_down = cycle;
-
-        // Clicking the left stick shows the box, the same as Home does.
-        let show_box = buttons & BUTTON_LEFT_THUMB != 0;
-        if show_box && !box_was_down {
+        if clicks.left {
             toggle_box();
         }
-        box_was_down = show_box;
+
+        // Saving anywhere: its key, or both sticks. Only the wish is recorded
+        // here; the game's own thread decides whether it may happen.
+        let save = save_key.is_some_and(pressed);
+        if (save && !save_was_down && !returning) || clicks.both {
+            crate::feature::save_anywhere::request();
+        }
+        save_was_down = save;
 
         // Hands the box its contents from the side file once a bag restore has
         // vouched for it. Almost always a no-op.
-        #[cfg(any(feature = "expanded", feature = "itembox"))]
+        #[cfg(any(feature = "expanded", feature = "itembox", feature = "saveanywhere"))]
         crate::save::settle();
 
         // Makes a backup that was asked for, once its files are ready.
-        #[cfg(any(feature = "expanded", feature = "itembox"))]
+        #[cfg(any(feature = "expanded", feature = "itembox", feature = "saveanywhere"))]
         crate::save::backup::tick();
 
         std::thread::sleep(POLL_INTERVAL);
@@ -508,13 +521,13 @@ fn dispatch_command(key: i32, ini: &Path, debug_keys: bool) {
         // Everything below is diagnostic and stays behind the config switch.
         _ if !debug_keys => {}
 
-        #[cfg(any(feature = "expanded", feature = "itembox"))]
+        #[cfg(any(feature = "expanded", feature = "itembox", feature = "saveanywhere"))]
         VK_F6 => crate::hook::accessor::toggle_partner_unseen(),
         VK_F7 => crate::debug::selection::report(),
         VK_F8 => unsafe {
             crate::hook::remove_all_installed();
             crate::feature::remove_all();
-            #[cfg(any(feature = "expanded", feature = "itembox"))]
+            #[cfg(any(feature = "expanded", feature = "itembox", feature = "saveanywhere"))]
             crate::save::remove_installed();
         },
         VK_F9 => probe::scan(ini),

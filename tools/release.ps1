@@ -1,11 +1,16 @@
 # release.ps1 - Builds every distributable variant and packages it for a release.
 #
-# Four packages come out of one codebase, selected by Cargo features:
+# Five packages come out of one codebase, selected by Cargo features:
 #
-#   RE0-QoL-Bundle          expanded + itembox + doors
+#   RE0-QoL-Bundle          expanded + itembox + doors + saveanywhere
 #   RE0-InventoryExpansion  expanded slots only
 #   RE0-ItemBox             the item box only
 #   RE0-DoorSkip            the door skip only
+#   RE0-SaveAnywhere        saving without a typewriter only
+#
+# Save anywhere is in the bundle but switched off there, and on in its own
+# package: someone who downloads only that wants it; someone who downloads
+# everything should choose it.
 #
 # Every package ships the DLL under the same name, re0inv.asi, on purpose:
 # installing one variant over another replaces it, so two variants can never be
@@ -51,16 +56,16 @@ New-Item -ItemType Directory -Path $dist | Out-Null
 $variants = @(
     @{
         Name = 'RE0-QoL-Bundle'
-        Features = 'expanded,itembox,doors'
-        Ini = @{ Slots = 12; ItemBox = 1; SkipDoors = 1 }
-        Blurb = 'All three improvements: 12 inventory slots per character, an item box at every typewriter, and instant doors.'
-        BlurbPt = 'As tres melhorias: 12 slots de inventario por personagem, bau de itens em toda maquina de escrever, e portas instantaneas.'
+        Features = 'expanded,itembox,doors,saveanywhere'
+        Ini = @{ Slots = 12; ItemBox = 1; SkipDoors = 1; SaveAnywhere = 0 }
+        Blurb = 'Everything: 12 inventory slots per character, an item box at every typewriter, instant doors, and saving anywhere (off until you set SaveAnywhere=1 in re0inv.ini).'
+        BlurbPt = 'Tudo: 12 slots de inventario por personagem, bau de itens em toda maquina de escrever, portas instantaneas, e salvar em qualquer lugar (desligado ate voce por SaveAnywhere=1 no re0inv.ini).'
         Messages = $true
     },
     @{
         Name = 'RE0-InventoryExpansion'
         Features = 'expanded'
-        Ini = @{ Slots = 12; ItemBox = 0; SkipDoors = 0 }
+        Ini = @{ Slots = 12; ItemBox = 0; SkipDoors = 0; SaveAnywhere = 0 }
         Blurb = '12 inventory slots per character instead of 6. Press down past the last row (or click the right stick) to scroll.'
         BlurbPt = '12 slots de inventario por personagem em vez de 6. Pressione para baixo alem da ultima fileira (ou clique o analogico direito) para rolar.'
         Messages = $false
@@ -68,7 +73,7 @@ $variants = @(
     @{
         Name = 'RE0-ItemBox'
         Features = 'itembox'
-        Ini = @{ Slots = 6; ItemBox = 1; SkipDoors = 0 }
+        Ini = @{ Slots = 6; ItemBox = 1; SkipDoors = 0; SaveAnywhere = 0 }
         Blurb = 'An item box, offered on every typewriter prompt, like the rest of the series.'
         BlurbPt = 'Um bau de itens, oferecido na propria mensagem da maquina de escrever, como no resto da serie.'
         Messages = $true
@@ -76,9 +81,17 @@ $variants = @(
     @{
         Name = 'RE0-DoorSkip'
         Features = 'doors'
-        Ini = @{ Slots = 6; ItemBox = 0; SkipDoors = 1 }
+        Ini = @{ Slots = 6; ItemBox = 0; SkipDoors = 1; SaveAnywhere = 0 }
         Blurb = 'Door transitions cut from about three and a half seconds to well under one.'
         BlurbPt = 'Transicoes de porta cortadas de uns tres segundos e meio para bem menos de um.'
+        Messages = $false
+    },
+    @{
+        Name = 'RE0-SaveAnywhere'
+        Features = 'saveanywhere'
+        Ini = @{ Slots = 6; ItemBox = 0; SkipDoors = 0; SaveAnywhere = 1 }
+        Blurb = 'Save anywhere: press F5, or click both sticks together, and the save screen opens. No typewriter, no ink ribbon.'
+        BlurbPt = 'Salvar em qualquer lugar: aperte F5, ou clique os dois analogicos juntos, e a tela de save abre. Sem maquina de escrever, sem fita.'
         Messages = $false
     }
 )
@@ -109,6 +122,7 @@ foreach ($variant in $variants) {
     $ini = $ini -replace '(?m)^Slots=\d+', "Slots=$($variant.Ini.Slots)"
     $ini = $ini -replace '(?m)^ItemBox=\d', "ItemBox=$($variant.Ini.ItemBox)"
     $ini = $ini -replace '(?m)^SkipDoors=\d', "SkipDoors=$($variant.Ini.SkipDoors)"
+    $ini = $ini -replace '(?m)^SaveAnywhere=\d', "SaveAnywhere=$($variant.Ini.SaveAnywhere)"
     Set-Content (Join-Path $stage 're0inv.ini') -Value $ini -Encoding utf8
 
     $readme = @"
@@ -139,7 +153,13 @@ HOW TO USE
   near a typewriter.
 - Combine: the first item's row stays on screen while the rest scrolls, so
   the second item can be on any page.
-
+$(if ($variant.Features -match 'saveanywhere') { "- Save anywhere: press F5, or click both sticks together, and the save
+  screen opens. No ink ribbon. It is on only if SaveAnywhere=1 in re0inv.ini.
+" })$(if ($variant.Features -ne 'doors') { "- Backups: the mod keeps copies of your save in the re0inv_backups folder.
+  If an item disappears, close the game and copy the two files from the
+  folder of your choice back: data0.bin to Steam's userdata folder for this
+  game, re0inv_saves.bin to the game folder.
+" })
 If the game freezes, wait about fifteen seconds before closing it: the mod
 writes re0inv_hang.dmp and re0inv_hang.txt next to the game. Send those with
 re0inv.log when reporting a problem.
@@ -182,7 +202,14 @@ COMO USAR
   do analogico esquerdo tambem abre perto de uma maquina.
 - Combine: a fileira do primeiro item fica na tela enquanto o resto rola,
   entao o segundo item pode estar em qualquer pagina.
-
+$(if ($variant.Features -match 'saveanywhere') { "- Salvar em qualquer lugar: aperte F5, ou clique os dois analogicos juntos,
+  e a tela de save abre. Sem fita. So fica ligado com SaveAnywhere=1 no
+  re0inv.ini.
+" })$(if ($variant.Features -ne 'doors') { "- Backups: o mod guarda copias do seu save na pasta re0inv_backups. Se um
+  item sumir, feche o jogo e copie de volta os dois arquivos da pasta que
+  escolher: data0.bin para a pasta userdata da Steam deste jogo,
+  re0inv_saves.bin para a pasta do jogo.
+" })
 Se o jogo travar, espere uns quinze segundos antes de fechar: o mod grava
 re0inv_hang.dmp e re0inv_hang.txt ao lado do jogo. Mande esses junto com o
 re0inv.log ao relatar um problema.

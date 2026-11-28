@@ -140,7 +140,7 @@ extern "C" fn character_bag(owner: usize, character_id: i32, called_from: usize)
         view as usize
     });
 
-    unsafe { crate::hook::panel::redraw_if_requested() };
+    on_the_games_thread();
 
     result.unwrap_or_else(|_| {
         log_warn!("Bag accessor by id panicked.");
@@ -172,7 +172,7 @@ extern "C" fn partner_bag(owner: usize, _called_from: usize) -> usize {
     if crate::feature::item_box::is_open() {
         let view = crate::feature::item_box::view();
         if !view.is_null() {
-            unsafe { crate::hook::panel::redraw_if_requested() };
+            on_the_games_thread();
             return view as usize;
         }
     }
@@ -285,6 +285,23 @@ fn note_partner(answered: bool) {
     });
 }
 
+/// What waits for a moment on the game's own thread with no lock held.
+///
+/// An accessor is that moment: the game calls one at least once per drawn
+/// frame, and by the end of it the store's lock has been released. A redraw
+/// asked for by the polling thread happens here, and so does opening the save
+/// screen; doing either from the polling thread would be touching the game's
+/// objects while the game is using them.
+fn on_the_games_thread() {
+    // Safety: accessors are only reached through the detours over the game's
+    // own functions, so this is the game's thread, and both callees check
+    // what they were given before acting on it.
+    unsafe {
+        crate::hook::panel::redraw_if_requested();
+        crate::feature::save_anywhere::run_if_requested();
+    }
+}
+
 /// Works out which bag was asked for, and answers with this mod's view of it.
 ///
 /// `character_getter` is the game function that names the character in
@@ -322,7 +339,7 @@ fn resolve(owner: usize, character_getter: usize) -> usize {
 
     // The lock the store needs is released by now, and this runs on the game's
     // own thread mid-frame, which is the only safe place to ask for a redraw.
-    unsafe { crate::hook::panel::redraw_if_requested() };
+    on_the_games_thread();
 
     // A panic must not unwind into the game. Null is what the original returns
     // for an unknown character, and every caller already handles it.

@@ -16,8 +16,34 @@ pub mod doors;
 pub mod item_box;
 #[cfg(feature = "itembox")]
 pub mod menu;
+#[cfg(feature = "saveanywhere")]
+pub mod save_anywhere;
 #[cfg(feature = "itembox")]
 pub mod typewriter;
+
+/// The same surface for a build without the save-anywhere feature, every
+/// answer inert.
+#[cfg(not(feature = "saveanywhere"))]
+#[allow(dead_code)] // Which of these are called depends on the other features.
+pub mod save_anywhere {
+    pub fn key() -> Option<i32> {
+        None
+    }
+
+    pub fn request() {}
+
+    pub fn remember_label(_label: u8) {}
+
+    pub fn forget_label() {}
+
+    pub fn live_label() -> Option<u8> {
+        None
+    }
+
+    /// # Safety
+    /// None to uphold: this build does nothing here.
+    pub unsafe fn run_if_requested() {}
+}
 
 /// What the rest of the mod may ask about a box that was not compiled in.
 ///
@@ -115,7 +141,7 @@ struct Installed {
 /// # Safety
 /// The addresses must belong to the build actually running, and the code
 /// section must be decrypted.
-pub unsafe fn install_all(#[cfg_attr(not(any(feature = "itembox", feature = "doors")), allow(unused_variables))] addresses: &Addresses, config: &Config) {
+pub unsafe fn install_all(#[cfg_attr(not(any(feature = "itembox", feature = "doors", feature = "saveanywhere")), allow(unused_variables))] addresses: &Addresses, config: &Config) {
     #[cfg(feature = "itembox")]
     if config.item_box.enabled {
         item_box::enable(config.item_box.slots);
@@ -145,6 +171,16 @@ pub unsafe fn install_all(#[cfg_attr(not(any(feature = "itembox", feature = "doo
     #[cfg(not(feature = "doors"))]
     if config.doors.skip {
         log_warn!("SkipDoors=1 in the ini, but this build does not include the door skip.");
+    }
+
+    #[cfg(feature = "saveanywhere")]
+    if config.save_anywhere.enabled {
+        save_anywhere::enable(addresses, config.save_anywhere.key);
+    }
+
+    #[cfg(not(feature = "saveanywhere"))]
+    if config.save_anywhere.enabled {
+        log_warn!("SaveAnywhere=1 in the ini, but this build does not include it.");
     }
 }
 

@@ -26,3 +26,24 @@ pub unsafe extern "C" fn thiscall0(function: usize, this: usize) -> usize {
         "jmp eax",
     )
 }
+
+/// Calls a `__thiscall` method that takes one stack argument.
+///
+/// A call rather than a jump this time: the method removes its own argument
+/// on return, which leaves the stack exactly as this helper found it, and
+/// the helper then returns to its cdecl caller in the ordinary way.
+///
+/// # Safety
+/// `function` must be the entry point of a `__thiscall` method taking exactly
+/// one four-byte stack argument, and `this` must be the object it expects.
+#[cfg_attr(not(feature = "saveanywhere"), allow(dead_code))]
+#[unsafe(naked)]
+pub unsafe extern "C" fn thiscall1(function: usize, this: usize, argument: usize) -> usize {
+    core::arch::naked_asm!(
+        "mov eax, [esp + 4]",
+        "mov ecx, [esp + 8]",
+        "push dword ptr [esp + 12]",
+        "call eax",
+        "ret",
+    )
+}

@@ -17,7 +17,7 @@ use super::build::Build;
 /// fewer of the fields, which is what the allow below is about.
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(
-    not(all(feature = "expanded", feature = "itembox", feature = "doors")),
+    not(all(feature = "expanded", feature = "itembox", feature = "doors", feature = "saveanywhere")),
     allow(dead_code)
 )]
 pub struct Addresses {
@@ -175,6 +175,21 @@ pub struct Addresses {
     /// `__thiscall(manager, phase)` - puts the game into a screen. Phase 5 is
     /// the inventory and 6 is saving.
     pub set_room_phase: usize,
+    /// Global holding the room manager, the object `set_room_phase` is
+    /// called on (`mov ecx, [0xDCBEB4]` in the accessor at `0x00402500`). Its
+    /// phase stack is at `+0xB8`: `+0x14` the current phase, `+0x18` the one
+    /// asked for or `-1`. Phase 1 is the game in play (`cmp eax, 1` at
+    /// `0x0054F7C0`, after the getter `0x0060D780`).
+    pub room_manager: usize,
+    /// Global holding the object whose byte at `+0x28` labels a save. Both
+    /// places that open the save screen write it first: the typewriter at
+    /// `0x0057AE1B` and the end-of-game save at `0x0057F519`.
+    pub save_label_holder: usize,
+    /// The five globals the message routine `0x0054F620` consults, in its
+    /// order (`0x0054F7C9` to `0x0054F89F`), before it puts a prompt on
+    /// screen. Each holds an object or null; what each object is has not
+    /// been named. The fields read are listed in `feature::save_anywhere`.
+    pub prompt_guards: [usize; 5],
     /// `bool __thiscall(inventory)` - readies the inventory screen. Called
     /// before the phase is set, and answers whether it may be opened at all.
     pub prepare_inventory: usize,
@@ -259,6 +274,9 @@ const JAN_2025: Addresses = Addresses {
     new_game: 0x0041_240C,
 
     set_room_phase: 0x0061_0E00,
+    room_manager: 0x00DC_BEB4,
+    save_label_holder: 0x00DC_C018,
+    prompt_guards: [0x00DC_BEB0, 0x00DC_BEB8, 0x00DC_BEA0, 0x00DC_BEBC, 0x00DC_BEA4],
     prepare_inventory: 0x005D_7550,
     inventory_holder: 0x00DC_EBD0,
 

@@ -12,16 +12,20 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 # Which of the bundled improvements are compiled in. The full build ships all
-# three; each also builds alone, so a player can install exactly one. The
+# four; each also builds alone, so a player can install exactly one. The
 # distinction is compile-time: code for an absent feature is not in the DLL.
 #
 # "expanded" rather than "inventory" because the accessor and panel machinery
 # is shared with the box; what this switch owns is the extra slots themselves.
 [features]
-default = ["expanded", "itembox", "doors"]
+default = ["expanded", "itembox", "doors", "saveanywhere"]
 expanded = []
 itembox = ["dep:msgtool"]
 doors = []
+# Opens the game's save screen on a key. It is carried out from inside a bag
+# accessor, so a build with only this feature still installs the accessor
+# hooks, passing the game's own six slots straight through.
+saveanywhere = []
 
 # The one dependency is our own message-archive crate, and only when the box is
 # built in: the mod writes the typewriter prompt's archives itself on first
