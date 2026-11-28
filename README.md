@@ -72,8 +72,9 @@ the rest scrolls, so the second item can be on any page.
 time, and the game's own save screen opens. It only answers while you are
 walking around in control: not during a door, a message or the inventory. No
 ink ribbon is used. In the bundle it is off until you set
-`SaveAnywhere=1` in `re0inv.ini`; `SaveKey` changes the key. The entry in the
-save list is labelled with the last area you saved or loaded in.
+`SaveAnywhere=1` in `re0inv.ini`; `SaveKey` changes the key. The game only has
+names for rooms with a typewriter, so the entry in the save list is labelled
+with the save room you are in, or the last one you were in.
 
 **Settings** are in `re0inv.ini`. Every setting has a comment next to it.
 `Mod=0` turns everything off without uninstalling.

@@ -723,6 +723,51 @@ writer, every reader of the live byte only compares it with `0x0C`. No code
 writes it back on load: the only register write to it in the whole image is
 the typewriter's.
 
+### Save rooms and their labels
+
+The label is an index into `message_savepoint`, which has thirteen names:
+1 Cabin, 2 Hall, 3 Conference Room, 4 Observation Room, 5 Church, 6 Machine
+Room, 7 Library, 8 Panel Room, 9 Control Room, 10 Lodgings, 11 Storage,
+12 Clear (the end-of-game save) and 13 Basement 2F. There is no name for a
+room without a typewriter.
+
+The typewriter is script command 81, `save_point`, with one byte of argument
+(the command table at `0x00CD57D8` has twelve-byte entries of handler, format
+and name; `0x0057A9D0` is the handler of entry 81, format `U1`). The script
+reader takes each command as a big-endian word, so in a room's script
+(`event\<room>` inside `arc\scene\<room>.arc`) a typewriter is the bytes
+`00 51 <label>`. Searching every room's script for that gives:
+
+| Label | Rooms |
+|---|---|
+| 1 Cabin | `tr04`, `tr1c` |
+| 2 Hall | `sh00`, `sh0a`, `sh29` |
+| 3 Conference Room | `sh0b`, `sh22`, `sh23`, `sh24` |
+| 4 Observation Room | `dm03` |
+| 5 Church | `ch0f` |
+| 6 Machine Room | `ch05`, `ch17`, `ch18`, `ch19` |
+| 7 Library | `ch0d` |
+| 8 Panel Room | `bt04` |
+| 9 Control Room | `pl01`, `pl1a` |
+| 10 Lodgings | `pl07` |
+| 11 Storage | `pl20` |
+| 13 Basement 2F | `dm05` |
+
+Rooms listed together have byte-identical scripts: the same room in another
+version. Three more matches (`tr09`, `dm04`, `pl0c`) sit in the middle of
+other data and were left out.
+
+Room numbers run through the stages end to end. `0x0061A520` turns a number
+into a stage and the table at `0x00DB0B70` gives each stage's first room:
+`tr` 0, `sh` 36, `dm` 86, `ch` 99, `bt` 132, `pl` 141, then the cutscene
+stages from 175. The room being played is `[[room manager+0x20]+0xC]`
+(`0x0060D4F4`, `0x0060DC25`).
+
+Two saves confirm the numbering and the table: one made at the Cabin
+typewriter holds room 4 for the played character and label 1; one made in the
+Observation Room holds room 89 and label 4. A slot keeps each character's
+room as the two words 20 bytes before the first bag.
+
 ## Partner-half navigation (inventory phase 7)
 
 The inventory state machine at `0x005E1D10` dispatches on `menu+0x294`. Phase 7

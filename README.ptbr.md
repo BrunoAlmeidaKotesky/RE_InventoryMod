@@ -72,8 +72,9 @@ enquanto o resto rola, então o segundo item pode estar em qualquer página.
 controle ao mesmo tempo, e a tela de save do próprio jogo abre. Só responde
 enquanto você está andando com o controle do personagem: não durante porta,
 mensagem ou inventário. Não gasta fita. No bundle fica desligado até
-você pôr `SaveAnywhere=1` no `re0inv.ini`; `SaveKey` troca a tecla. A entrada
-na lista de saves leva o nome da última área em que você salvou ou carregou.
+você pôr `SaveAnywhere=1` no `re0inv.ini`; `SaveKey` troca a tecla. O jogo só
+tem nome para sala com máquina de escrever, então a entrada na lista de saves
+leva o nome da sala de save em que você está, ou da última por onde passou.
 
 **Configurações** ficam no `re0inv.ini`. Cada opção tem um comentário do
 lado. `Mod=0` desliga tudo sem desinstalar.

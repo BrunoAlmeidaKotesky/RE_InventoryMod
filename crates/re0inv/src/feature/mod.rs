@@ -36,6 +36,8 @@ pub mod save_anywhere {
 
     pub fn forget_label() {}
 
+    pub fn watch_room() {}
+
     pub fn live_label() -> Option<u8> {
         None
     }

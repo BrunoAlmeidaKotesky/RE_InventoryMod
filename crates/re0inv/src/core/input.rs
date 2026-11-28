@@ -234,6 +234,10 @@ pub fn run(ini: PathBuf, debug_keys: bool) {
             toggle_box();
         }
 
+        // Which save room the player is in, or was last in, is what a save
+        // made anywhere gets labelled with.
+        crate::feature::save_anywhere::watch_room();
+
         // Saving anywhere: its key, or both sticks. Only the wish is recorded
         // here; the game's own thread decides whether it may happen.
         let save = save_key.is_some_and(pressed);

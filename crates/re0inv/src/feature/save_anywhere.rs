@@ -60,11 +60,14 @@
 //! session's last typewriter left there, or zero. The game never sees that,
 //! because it never saves without a typewriter setting it first.
 //!
-//! Here the value is taken from where the player last was by the game's own
-//! account: the slot they loaded, or the last save of the session. It is then
-//! only as current as that — saving in a new area before touching its
-//! typewriter labels the entry with the previous area. The game compares the
-//! live byte against `0x0C` and nothing else, so the label is all it affects.
+//! The labels are the names of the rooms that have a typewriter, thirteen of
+//! them in `message_savepoint`; the game has no name for any other room. So a
+//! save made anywhere is labelled with the save room the player is in, or
+//! failing that the last one they were in: `SAVE_ROOMS` lists which rooms
+//! those are, read out of every room's script, and the room the player is in
+//! is watched as it changes. Until the player has been in one, the label is
+//! that of the slot they loaded. The game compares the live byte against
+//! `0x0C` and nothing else, so the label is all this affects.
 //!
 //! # Which thread
 //!
@@ -111,6 +114,49 @@ const LABEL_GAME_FINISHED: u8 = 0x0C;
 /// known: a save made on the train carries it.
 const LABEL_FIRST_AREA: u8 = 1;
 
+/// Where the room manager keeps the room being played: a pointer at `+0x20`
+/// to the room's record, whose number is at `+0xC` (`mov eax, [edi+0x20];
+/// push dword ptr [eax+0xC]` at `0x0060D4F4`, and the same at `0x0060DC25`).
+const ROOM_RECORD: usize = 0x20;
+const ROOM_NUMBER: usize = 0xC;
+
+/// Every room with a typewriter, and the label its script passes.
+///
+/// Read out of the `event\<room>` script in each `arc\scene\<room>.arc`:
+/// `save_point` is command 81 with one byte of argument, and the reader takes
+/// commands as big-endian words, so a typewriter is `00 51 <label>`. Room
+/// numbers are the game's own, stages laid end to end (`tr` from 0, `sh` from
+/// 36, `dm` from 86, `ch` from 99, `bt` from 132, `pl` from 141; the table at
+/// `0x00DB0B70`). Several rooms exist in more than one version with the same
+/// script, and each version is listed.
+///
+/// Checked against saves: one made at the Cabin typewriter carries room 4
+/// and label 1, one made in the Observation Room carries room 89 and label 4.
+const SAVE_ROOMS: [(i32, u8); 22] = [
+    (4, 1),    // tr04  Cabin
+    (28, 1),   // tr1c
+    (36, 2),   // sh00  Hall
+    (46, 2),   // sh0a
+    (77, 2),   // sh29
+    (47, 3),   // sh0b  Conference Room
+    (70, 3),   // sh22
+    (71, 3),   // sh23
+    (72, 3),   // sh24
+    (89, 4),   // dm03  Observation Room
+    (114, 5),  // ch0f  Church
+    (104, 6),  // ch05  Machine Room
+    (122, 6),  // ch17
+    (123, 6),  // ch18
+    (124, 6),  // ch19
+    (112, 7),  // ch0d  Library
+    (136, 8),  // bt04  Panel Room
+    (142, 9),  // pl01  Control Room
+    (167, 9),  // pl1a
+    (148, 10), // pl07  Lodgings
+    (173, 11), // pl20  Storage
+    (91, 13),  // dm05  Basement 2F
+];
+
 /// How long a request is kept trying. The accessor that carries it out runs
 /// while the game is being played; a request still unanswered after this was
 /// made when the game was not in a state to be saved in.
@@ -140,8 +186,10 @@ static OPENED: Mutex<Option<Instant>> = Mutex::new(None);
 /// Why the request in hand has not been honoured yet, for the log.
 static LAST_REFUSAL: Mutex<Option<String>> = Mutex::new(None);
 
-/// The label of where the player last was, or zero when unknown.
+/// The label of the save room the player was last in, or zero when unknown.
 static REMEMBERED: AtomicU8 = AtomicU8::new(0);
+/// The room the player was in at the last look, to act only on a change.
+static LAST_ROOM: AtomicI32 = AtomicI32::new(-1);
 
 /// Refusals written to the log before going quiet.
 static REFUSALS: AtomicUsize = AtomicUsize::new(0);
@@ -198,6 +246,42 @@ pub fn remember_label(label: u8) {
 /// Forgets it: a new game, or a load about to say where the player is.
 pub fn forget_label() {
     REMEMBERED.store(0, Ordering::Relaxed);
+}
+
+/// Notes the room the player is in, and remembers its label if it is a save
+/// room. Called from the polling thread; only guarded reads.
+pub fn watch_room() {
+    if !ENABLED.load(Ordering::Relaxed) {
+        return;
+    }
+
+    let Some(room) = current_room() else { return };
+    if LAST_ROOM.swap(room, Ordering::Relaxed) == room {
+        return;
+    }
+
+    match label_of_room(room) {
+        Some(label) => {
+            REMEMBERED.store(label, Ordering::Relaxed);
+            log_info!("Save anywhere: room {room} is a save room; saves from here on carry label {label}.");
+        }
+        None => log_debug!("Save anywhere: now in room {room}."),
+    }
+}
+
+/// The number of the room being played, as the room manager has it.
+fn current_room() -> Option<i32> {
+    let manager = pointer_at(ROOM_MANAGER.load(Ordering::Relaxed))?;
+    let record = pointer_at(manager + ROOM_RECORD)?;
+    memory::read_i32(record + ROOM_NUMBER)
+}
+
+/// The label of a room's typewriter, if the room has one.
+fn label_of_room(room: i32) -> Option<u8> {
+    SAVE_ROOMS
+        .iter()
+        .find(|(number, _)| *number == room)
+        .map(|(_, label)| *label)
 }
 
 /// The label the game would write into a save made right now.
@@ -406,7 +490,15 @@ fn write_label() {
         return;
     };
 
-    let Some(label) = label_to_write(live, REMEMBERED.load(Ordering::Relaxed)) else {
+    // The room the player is standing in settles it when it is a save room;
+    // otherwise the last one they were in.
+    let room = current_room();
+    let known = room
+        .and_then(label_of_room)
+        .unwrap_or_else(|| REMEMBERED.load(Ordering::Relaxed));
+
+    let Some(label) = label_to_write(live, known) else {
+        log_debug!("Save anywhere: in room {room:?}, label stays {live}.");
         return;
     };
 
@@ -414,7 +506,7 @@ fn write_label() {
     // mapped, and this is the game's thread writing a field the game's own
     // typewriter writes the same way.
     unsafe { ((holder + LABEL) as *mut u8).write_volatile(label) };
-    log_debug!("Save anywhere: label {live} replaced with {label}.");
+    log_debug!("Save anywhere: in room {room:?}, label {live} replaced with {label}.");
 }
 
 /// The label to put in place of `live`, or `None` to leave it alone.
@@ -435,9 +527,10 @@ fn label_to_write(live: u8, remembered: u8) -> Option<u8> {
     (wanted != live).then_some(wanted)
 }
 
-/// A label a typewriter could have written.
+/// A label a typewriter could have written: the thirteen names, without the
+/// one the end of the game uses.
 fn is_area_label(label: u8) -> bool {
-    (1..LABEL_GAME_FINISHED).contains(&label)
+    matches!(label, 1..=11 | 13)
 }
 
 /// The pointer stored at `address`, if it can be read and is not null.
@@ -568,7 +661,40 @@ mod tests {
 
         assert!(!is_area_label(LABEL_GAME_FINISHED));
         assert!(!is_area_label(0));
+        assert!(!is_area_label(14));
         assert!(is_area_label(1));
         assert!(is_area_label(0x0B));
+        // "Basement 2F" comes after the end-of-game label in the list.
+        assert!(is_area_label(13));
+    }
+
+    /// The two saves at hand: the Cabin typewriter's room and the
+    /// Observation Room's, with the labels those saves carry.
+    #[test]
+    fn the_rooms_of_known_saves_have_the_labels_those_saves_carry() {
+        assert_eq!(label_of_room(4), Some(1));
+        assert_eq!(label_of_room(89), Some(4));
+
+        // The room next door, where a save was made with the key.
+        assert_eq!(label_of_room(86), None);
+        assert_eq!(label_of_room(-1), None);
+    }
+
+    #[test]
+    fn every_listed_room_is_listed_once_with_a_label_a_typewriter_writes() {
+        for (index, (room, label)) in SAVE_ROOMS.iter().enumerate() {
+            assert!(is_area_label(*label), "room {room} has label {label}");
+            assert!((0..175).contains(room), "room {room} is not a playable room");
+            assert!(
+                SAVE_ROOMS[..index].iter().all(|(other, _)| other != room),
+                "room {room} is listed twice"
+            );
+        }
+
+        // Twelve names in use: thirteen in the list, less the end-of-game one.
+        let mut labels: Vec<u8> = SAVE_ROOMS.iter().map(|(_, label)| *label).collect();
+        labels.sort_unstable();
+        labels.dedup();
+        assert_eq!(labels, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13]);
     }
 }
