@@ -48,6 +48,8 @@ impl Level {
 struct Logger {
     file: Mutex<Option<File>>,
     level: Level,
+    /// When the log was opened; every line is stamped with the time since.
+    opened: std::time::Instant,
 }
 
 static LOGGER: OnceLock<Logger> = OnceLock::new();
@@ -59,6 +61,7 @@ pub fn init(path: &Path, level: Level) {
     let _ = LOGGER.set(Logger {
         file: Mutex::new(file),
         level,
+        opened: std::time::Instant::now(),
     });
 }
 
@@ -77,7 +80,10 @@ pub fn write(level: Level, args: Arguments) {
     };
 
     if let Some(file) = guard.as_mut() {
-        let _ = writeln!(file, "[{}] {}", level.tag(), args);
+        // Seconds since the log was opened. How long passed between two
+        // lines is half of what a report needs, and nothing else records it.
+        let elapsed = logger.opened.elapsed().as_secs_f64();
+        let _ = writeln!(file, "[{elapsed:9.3}] [{}] {}", level.tag(), args);
         // Flush per line: on a crash, the last line written is the useful one.
         let _ = file.flush();
     }
