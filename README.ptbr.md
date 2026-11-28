@@ -75,6 +75,23 @@ Sem eles não tenho como saber onde travou. Abra uma
 [issue](https://github.com/BrunoAlmeidaKotesky/RE_InventoryMod/issues) e
 anexe os dois junto com o log.
 
+## Recuperando um item
+
+O mod guarda cópias do seu save em `re0inv_backups`, dentro da pasta do jogo:
+uma de quando o jogo foi aberto e uma depois de cada save, as dez últimas por
+padrão. Cada uma é uma pasta com data e hora no nome e dois arquivos dentro.
+
+Se um item sumir:
+
+1. Feche o jogo.
+2. Escolha a pasta de antes de ele sumir.
+3. Copie o `data0.bin` dela por cima do que está em
+   `...\Steam\userdata\<seu id>\339340\remote`.
+4. Copie o `re0inv_saves.bin` dela por cima do que está na pasta do jogo.
+5. Abra o jogo. Se o Steam perguntar qual save manter, escolha o local.
+
+`Backups=0` no `re0inv.ini` desliga, e `BackupsKept` muda quantas ficam.
+
 ## Desinstalar
 
 Antes de tirar o mod, mova o que você quer guardar para os seis primeiros

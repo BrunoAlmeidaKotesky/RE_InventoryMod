@@ -34,11 +34,27 @@ pub struct Config {
     pub slots: usize,
     pub doors: DoorsConfig,
     pub item_box: ItemBoxConfig,
+    pub backup: BackupConfig,
     pub debug: DebugConfig,
     /// Numeric settings whose value did not parse, kept for `sanitize` to
     /// report. Silently keeping the default is how a player who typed
     /// `Slots=8 slots` came to ask why nothing changed.
     unreadable: Vec<String>,
+}
+
+/// Backups kept when the ini says nothing.
+pub const DEFAULT_BACKUPS_KEPT: usize = 10;
+
+/// Upper bound on backups kept. Each is a copy of the game's save, a little
+/// over two megabytes.
+pub const MAX_BACKUPS_KEPT: usize = 200;
+
+/// Copies of the save, kept beside the game.
+#[derive(Clone)]
+pub struct BackupConfig {
+    pub enabled: bool,
+    /// How many copies to keep before the oldest is removed.
+    pub keep: usize,
 }
 
 /// Storage shown in place of the partner's bag.
@@ -91,6 +107,10 @@ impl Default for Config {
                 enabled: false,
                 slots: DEFAULT_BOX_SLOTS,
             },
+            backup: BackupConfig {
+                enabled: true,
+                keep: DEFAULT_BACKUPS_KEPT,
+            },
             debug: DebugConfig {
                 dump_text: false,
                 dump_path: "re0hd_text_dump.bin".to_string(),
@@ -140,6 +160,15 @@ impl Config {
             match v.parse::<usize>() {
                 Ok(n) => cfg.item_box.slots = n,
                 Err(_) => cfg.unreadable.push(format!("BoxSlots={v}")),
+            }
+        }
+        if let Some(v) = get("backups") {
+            cfg.backup.enabled = parse_bool(v, cfg.backup.enabled);
+        }
+        if let Some(v) = get("backupskept") {
+            match v.parse::<usize>() {
+                Ok(n) => cfg.backup.keep = n,
+                Err(_) => cfg.unreadable.push(format!("BackupsKept={v}")),
             }
         }
         if let Some(v) = get("skipdoors") {
@@ -233,6 +262,22 @@ impl Config {
                 self.item_box.slots
             ));
             self.item_box.slots = MAX_BOX_SLOTS;
+        }
+
+        if self.backup.keep == 0 {
+            warnings.push(
+                "BackupsKept=0 would keep nothing; using 1. Set Backups=0 to turn backups off."
+                    .to_string(),
+            );
+            self.backup.keep = 1;
+        }
+
+        if self.backup.keep > MAX_BACKUPS_KEPT {
+            warnings.push(format!(
+                "BackupsKept={} exceeds the supported maximum; using {MAX_BACKUPS_KEPT}.",
+                self.backup.keep
+            ));
+            self.backup.keep = MAX_BACKUPS_KEPT;
         }
 
         warnings

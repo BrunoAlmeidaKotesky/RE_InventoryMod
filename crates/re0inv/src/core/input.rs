@@ -234,6 +234,10 @@ pub fn run(ini: PathBuf, debug_keys: bool) {
         #[cfg(any(feature = "expanded", feature = "itembox"))]
         crate::save::settle();
 
+        // Makes a backup that was asked for, once its files are ready.
+        #[cfg(any(feature = "expanded", feature = "itembox"))]
+        crate::save::backup::tick();
+
         std::thread::sleep(POLL_INTERVAL);
     }
 }

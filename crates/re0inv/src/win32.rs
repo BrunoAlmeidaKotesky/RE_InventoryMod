@@ -148,6 +148,23 @@ pub type EnumWindowsProc = unsafe extern "system" fn(window: Handle, parameter: 
 #[link(name = "kernel32")]
 extern "system" {
     pub fn GetCurrentProcessId() -> u32;
+
+    /// The date and time in the user's own time zone.
+    pub fn GetLocalTime(time: *mut LocalTime);
+}
+
+/// `SYSTEMTIME`: eight 16-bit fields, as `GetLocalTime` fills them in.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct LocalTime {
+    pub year: u16,
+    pub month: u16,
+    pub day_of_week: u16,
+    pub day: u16,
+    pub hour: u16,
+    pub minute: u16,
+    pub second: u16,
+    pub milliseconds: u16,
 }
 
 #[link(name = "user32")]

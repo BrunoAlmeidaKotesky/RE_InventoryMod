@@ -180,6 +180,15 @@ fn startup() {
     #[cfg(any(feature = "expanded", feature = "itembox"))]
     install_persistence(detected.as_ref(), &game_dir, code.start..code.end());
 
+    // Copies of the save, for the day something goes missing anyway. Only
+    // file copies on this thread, so it runs whatever the build is.
+    #[cfg(any(feature = "expanded", feature = "itembox"))]
+    if config.backup.enabled {
+        save::backup::configure(&game_dir, game_dir.join("re0inv_saves.bin"), config.backup.keep);
+    } else {
+        log_info!("Backups are switched off in the configuration.");
+    }
+
     // A debugging switch, and only that: without the probe it stays off
     // whatever the file says.
     #[cfg(any(feature = "expanded", feature = "itembox"))]

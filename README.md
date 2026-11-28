@@ -76,6 +76,24 @@ stuck. Open an
 [issue](https://github.com/BrunoAlmeidaKotesky/RE_InventoryMod/issues) and
 attach them together with the log.
 
+## Getting something back
+
+The mod keeps copies of your save in `re0inv_backups`, inside the game folder:
+one from when the game was started and one after each save, the last ten by
+default. Each is a folder named by date and time with two files in it.
+
+If an item goes missing:
+
+1. Close the game.
+2. Pick the folder from before it went missing.
+3. Copy its `data0.bin` over the one in
+   `...\Steam\userdata\<your id>\339340\remote`.
+4. Copy its `re0inv_saves.bin` over the one in the game folder.
+5. Start the game. If Steam asks which save to keep, choose the local one.
+
+`Backups=0` in `re0inv.ini` turns this off, and `BackupsKept` changes how many
+are kept.
+
 ## Uninstall
 
 Before removing the mod, move anything you want to keep into the first six

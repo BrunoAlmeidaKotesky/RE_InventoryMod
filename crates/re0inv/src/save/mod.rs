@@ -46,6 +46,7 @@ use crate::game::inventory::Item;
 use crate::hook::patch::Patch;
 use crate::store::registry::{self, Restore};
 
+pub mod backup;
 pub mod file;
 
 use file::{SaveFile, SlotData, StoreData};
@@ -399,6 +400,10 @@ extern "C" fn on_save(slot: u32) {
 
         current.put(data);
         write_file(&current);
+
+        // The game writes its own file after this returns; the copy waits
+        // for that, so the two it keeps belong together.
+        backup::request(backup::Reason::Save(slot));
     });
 }
 
