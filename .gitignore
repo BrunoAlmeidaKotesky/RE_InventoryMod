@@ -41,3 +41,9 @@ docs/nexus/
 # Editor and assistant tooling: local to each machine.
 .vscode/
 .claude/
+
+# Crops of the game's own screens, used by tools\game.ps1 to recognise them.
+tools/screens/
+
+# Python bytecode from the scripts under tools/.
+__pycache__/
