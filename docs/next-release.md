@@ -7,10 +7,8 @@ changelog; this file only holds the next entry until it is published:
 After publishing, replace everything below with the next version's notes.
 -->
 
-Save anywhere now comes switched on in the bundle too. Everything else is
-[v1.0.0](https://github.com/BrunoAlmeidaKotesky/RE_InventoryMod/releases/tag/v1.0.0):
-the fix for Billy coming back with only six slots, automatic backups, and
-save anywhere as a fourth mod.
+Save anywhere now works from the very start of the game, while Rebecca is
+still on her own. Before this, the key did nothing until Billy joined.
 
 Quality-of-life improvements for **Resident Evil 0 HD Remaster** (Steam), as a
 32-bit ASI plugin. Each one also ships on its own — **download one package
@@ -34,19 +32,25 @@ loads the mod. If another mod already put one there, keep either.
 No tool to run, no game files replaced. Installing over an earlier version is
 the same copy; your `re0inv_saves.bin` stays as it is.
 
-## Changed since v1.0.0
+## Changed since v1.0.1
 
-- **Save anywhere is on by default in the bundle.** Press F5, or click both
-  sticks of a controller together, and the save screen opens. If you would
-  rather not have it, set `SaveAnywhere=0` in `re0inv.ini`.
-- If you install over v1.0.0 and keep your old `re0inv.ini`, the setting in
-  it stays as you left it.
+- **Save anywhere works with Rebecca alone.** At the start of the game,
+  before Billy joins, pressing F5 or clicking both sticks did nothing. It now
+  opens the save screen there too.
+- **Using Fusion Fix as well?** Its door skip option and this mod's change
+  the same part of the game, so keep only one of them on: `DoorSkip` in
+  Fusion Fix, or `SkipDoors` in `re0inv.ini`. Fusion Fix's comes switched off.
 
 ## Technical
 
-- `SaveAnywhere` defaults to on in every build that includes the feature,
-  both in the packaged ini and when the ini has no such line.
-- No change to any hook.
+- Save anywhere answered the key from inside the bag accessors, which the
+  game calls every frame only while a partner is in the party. The request is
+  now carried out at the top of `0x0060A230`, the routine that runs the room
+  manager's phases once a frame (reached by the tail jump at `0x00610C4D`).
+  The three displaced instructions are re-executed in the trampoline after the
+  handler, so the phase asked for is applied in the same call. If that patch
+  cannot be written, the accessors still carry the request as before.
+- The log says `Save anywhere: hooked into the room's frame.` when it is in.
 
 ## Before you play
 
