@@ -190,6 +190,14 @@ pub struct Addresses {
     /// screen. Each holds an object or null; what each object is has not
     /// been named. The fields read are listed in `feature::save_anywhere`.
     pub prompt_guards: [usize; 5],
+    /// `void __thiscall(phases)` - runs the room manager's phases for one
+    /// frame: applies the one asked for, then calls the current one. Reached
+    /// every frame of play by a tail jump at `0x00610C4D` from the room
+    /// manager's own per-frame routine (`0x00610BB0`), whatever the party.
+    /// Starts `push esi; mov esi, ecx; mov eax, [esi+0x18]`.
+    pub room_phases_run: usize,
+    /// The instruction after those three, where a trampoline rejoins it.
+    pub room_phases_run_continue: usize,
     /// `bool __thiscall(inventory)` - readies the inventory screen. Called
     /// before the phase is set, and answers whether it may be opened at all.
     pub prepare_inventory: usize,
@@ -277,6 +285,8 @@ const JAN_2025: Addresses = Addresses {
     room_manager: 0x00DC_BEB4,
     save_label_holder: 0x00DC_C018,
     prompt_guards: [0x00DC_BEB0, 0x00DC_BEB8, 0x00DC_BEA0, 0x00DC_BEBC, 0x00DC_BEA4],
+    room_phases_run: 0x0060_A230,
+    room_phases_run_continue: 0x0060_A236,
     prepare_inventory: 0x005D_7550,
     inventory_holder: 0x00DC_EBD0,
 

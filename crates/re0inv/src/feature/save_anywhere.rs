@@ -69,14 +69,28 @@
 //! that of the slot they loaded. The game compares the live byte against
 //! `0x0C` and nothing else, so the label is all this affects.
 //!
-//! # Which thread
+//! # Which thread, and when
 //!
 //! The key is read on the mod's polling thread, which only raises a flag. The
-//! writes are made from inside a bag accessor, which the game calls on its own
-//! thread; writing the manager's phase stack from any other thread would race
-//! the game's use of it. A request that cannot be honoured at once is tried
-//! again on each accessor call until it is a second old, so one made on the
-//! last frame of a door still opens the screen when the door is done.
+//! writes are made on the game's own thread, at the top of the routine that
+//! runs the room manager's phases for the frame (`0x0060A230`); writing the
+//! phase stack from any other thread would race the game's use of it.
+//!
+//! That routine is the room manager's: its per-frame routine (`0x00610BB0`)
+//! ends in a jump to it whenever the game is not paused. It first applies the
+//! phase asked for, if any (`cmp [esi+0x18], -1` at `0x0060A236`), and then
+//! calls the current one. Asking for the save screen just before that is the
+//! state the typewriter leaves for the next frame, one frame sooner.
+//!
+//! The first version did this from inside a bag accessor instead. Those run
+//! every frame only while a partner is in the party; with Rebecca alone at the
+//! start of the game nothing asks for a bag while she walks, and the key did
+//! nothing until Billy joined. The accessors still carry the request when the
+//! frame hook could not be installed.
+//!
+//! A request that cannot be honoured at once is tried again on each frame
+//! until it is a second old, so one made on the last frame of a door still
+//! opens the screen when the door is done.
 
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -195,8 +209,23 @@ static LAST_ROOM: AtomicI32 = AtomicI32::new(-1);
 static REFUSALS: AtomicUsize = AtomicUsize::new(0);
 const REFUSAL_LIMIT: usize = 20;
 
+/// Set once the per-frame hook is in; from then on the accessors leave the
+/// request to it.
+static ON_FRAME: AtomicBool = AtomicBool::new(false);
+/// Where the trampoline over the phase routine rejoins it.
+static PHASES_RUN_CONTINUE: AtomicUsize = AtomicUsize::new(0);
+
+/// `push esi; mov esi, ecx; mov eax, [esi+0x18]`: three instructions, six
+/// bytes, none relative to where it sits. The jump takes five, so all three
+/// move to the trampoline.
+const PHASES_RUN_PROLOGUE: [u8; 6] = [0x56, 0x8B, 0xF1, 0x8B, 0x46, 0x18];
+
 /// Switches the feature on. `key` is the virtual-key code that asks for it.
-pub fn enable(addresses: &Addresses, key: i32) {
+///
+/// # Safety
+/// The addresses must belong to the build actually running, and its code
+/// section must be decrypted.
+pub unsafe fn enable(addresses: &Addresses, key: i32) {
     ROOM_MANAGER.store(addresses.room_manager, Ordering::Relaxed);
     LABEL_HOLDER.store(addresses.save_label_holder, Ordering::Relaxed);
     SET_ROOM_PHASE.store(addresses.set_room_phase, Ordering::Relaxed);
@@ -206,10 +235,97 @@ pub fn enable(addresses: &Addresses, key: i32) {
     KEY.store(key, Ordering::Relaxed);
     ENABLED.store(true, Ordering::Relaxed);
 
+    // Safety: passed on from the caller.
+    unsafe { hook_the_frame(addresses) };
+
     log_info!(
         "Save anywhere: {} on the keyboard, or both sticks clicked together.",
         key_name(key)
     );
+}
+
+/// Puts a jump to `frame_stub` over the start of the phase routine.
+///
+/// # Safety
+/// As for `enable`.
+unsafe fn hook_the_frame(addresses: &Addresses) {
+    PHASES_RUN_CONTINUE.store(addresses.room_phases_run_continue, Ordering::Relaxed);
+
+    let Some(jump) = crate::hook::detour::jump_bytes(
+        addresses.room_phases_run,
+        frame_stub as unsafe extern "C" fn() as usize,
+    ) else {
+        log_warn!("Save anywhere: the frame hook is out of jump range; the key works only with a partner.");
+        return;
+    };
+
+    // The six bytes are not written in one step, and the routine runs every
+    // frame of play. It is not running yet: this is done a few milliseconds
+    // after the code is decrypted, long before there is a room to play in,
+    // and the room manager's frame (`0x00610BB0`) is what reaches it.
+    //
+    // Pad the sixth byte, which the jump leaves behind half an instruction.
+    let mut bytes = [0x90u8; PHASES_RUN_PROLOGUE.len()];
+    bytes[..jump.len()].copy_from_slice(&jump);
+
+    // Safety: `write_expecting` refuses unless the six bytes are the ones
+    // read in the dump, which also says the code is decrypted.
+    match unsafe { crate::hook::patch::Patch::write_expecting(addresses.room_phases_run, &PHASES_RUN_PROLOGUE, &bytes) } {
+        Some(patch) => {
+            // Leaked, like the typewriter watcher: nothing removes it, and
+            // the bytes it replaced live inside it.
+            std::mem::forget(patch);
+            ON_FRAME.store(true, Ordering::Release);
+            log_info!("Save anywhere: hooked into the room's frame.");
+        }
+        None => log_warn!("Save anywhere: could not hook the room's frame; the key works only with a partner."),
+    }
+}
+
+/// Trampoline over the start of the routine that runs the room's phases.
+///
+/// # Safety
+/// Reached only through the jump written over the first three instructions
+/// of that routine, with `ecx` holding the phase stack. Those instructions are
+/// re-executed here after the handler, so the pending phase is read after it
+/// may have changed.
+#[unsafe(naked)]
+unsafe extern "C" fn frame_stub() {
+    core::arch::naked_asm!(
+        "pushfd",
+        "pushad",
+        "mov ebp, esp",
+        "and esp, -16",
+        // One argument, and the stack still aligned at the call.
+        "sub esp, 12",
+        "push ecx",
+        "call {handler}",
+        "mov esp, ebp",
+        "popad",
+        "popfd",
+        // The three instructions the jump replaced.
+        "push esi",
+        "mov esi, ecx",
+        "mov eax, [esi + 0x18]",
+        "jmp dword ptr [{continue_at}]",
+        handler = sym on_frame,
+        continue_at = sym PHASES_RUN_CONTINUE,
+    )
+}
+
+extern "C" fn on_frame(phases: usize) {
+    if !WANTED.load(Ordering::Acquire) {
+        return;
+    }
+
+    // Only the room manager's own stack. The routine has one caller today,
+    // but the check costs nothing next to opening a screen on the wrong one.
+    // Wrapping: the pointer is the game's, and a plain add could panic here,
+    // outside `run`'s guard, in a debug build.
+    let is_the_rooms = pointer_at(ROOM_MANAGER.load(Ordering::Relaxed)).is_some_and(|manager| manager.wrapping_add(PHASES) == phases);
+    if is_the_rooms {
+        run();
+    }
 }
 
 /// The key that asks for a save, while the feature is on.
@@ -290,17 +406,23 @@ pub fn live_label() -> Option<u8> {
     byte_at(holder + LABEL)
 }
 
-/// Opens the save screen if it was asked for and the game allows it.
+/// Opens the save screen if it was asked for and the game allows it. Called
+/// from the bag accessors, and does nothing once the frame hook is in.
 ///
 /// # Safety
 /// Must be called on the game's own thread, with the addresses given to
 /// `enable` belonging to the build that is running.
 pub unsafe fn run_if_requested() {
     // The whole cost on every other frame of the session.
-    if !WANTED.load(Ordering::Acquire) {
+    if !WANTED.load(Ordering::Acquire) || ON_FRAME.load(Ordering::Acquire) {
         return;
     }
 
+    run();
+}
+
+/// Carries out a request, on the game's own thread.
+fn run() {
     let _ = std::panic::catch_unwind(|| {
         let now = Instant::now();
 

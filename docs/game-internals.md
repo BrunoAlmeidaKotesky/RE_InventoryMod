@@ -705,6 +705,23 @@ up if any says busy:
 None of the five has been named. Whether every scripted sequence trips one
 of them is not established.
 
+The phases are run once a frame by `0x0060A230`, called with `ecx` on the
+stack at `+0xB8`. It applies the phase asked for, if any (`cmp eax, -1` at
+`0x0060A236`, then `0x0060A410`, and `-1` back into `+0x18`), and then calls
+the current phase's object through its vtable at `+0x1C`. The table of phase
+objects is handed over at setup, `0x0060D7C1` pushing `0x18` entries at
+`0xDAEEE0`. Its only direct reference is the tail jump at `0x00610C4D`, the
+end of the room manager's own per-frame routine at `0x00610BB0`, which skips
+it while the game is paused (`[0xE2D904]+0x60` and `+0x64`). It starts
+`push esi; mov esi, ecx; mov eax, [esi+0x18]`, six bytes with nothing
+relative in them.
+
+That routine runs whatever the party. The bag accessors do not: while a
+partner is in the party something asks for their bag every frame, but with
+Rebecca alone on the train nothing asks for any bag while she walks. Save
+anywhere first waited for an accessor call and so did nothing until Billy
+joined (a player's log: three key presses, no answer to any).
+
 Two places ask for phase 6, and both do the same thing first:
 
 ```asm

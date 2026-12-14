@@ -177,7 +177,8 @@ pub unsafe fn install_all(#[cfg_attr(not(any(feature = "itembox", feature = "doo
 
     #[cfg(feature = "saveanywhere")]
     if config.save_anywhere.enabled {
-        save_anywhere::enable(addresses, config.save_anywhere.key);
+        // Safety: passed on from the caller.
+        unsafe { save_anywhere::enable(addresses, config.save_anywhere.key) };
     }
 
     #[cfg(not(feature = "saveanywhere"))]
