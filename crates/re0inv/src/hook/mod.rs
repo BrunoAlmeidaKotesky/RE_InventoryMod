@@ -135,6 +135,7 @@ pub unsafe fn install_all(addresses: &Addresses) -> Hooks {
 
     panel::set_continue(addresses.draw_panels_continue);
     panel::set_draw(addresses.draw_panels);
+    panel::set_widget_visibility(addresses.widget_set_visible);
     hooks.detour(
         "Menu::draw_panels",
         addresses.draw_panels,

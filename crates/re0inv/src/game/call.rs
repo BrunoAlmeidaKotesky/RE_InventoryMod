@@ -36,7 +36,6 @@ pub unsafe extern "C" fn thiscall0(function: usize, this: usize) -> usize {
 /// # Safety
 /// `function` must be the entry point of a `__thiscall` method taking exactly
 /// one four-byte stack argument, and `this` must be the object it expects.
-#[cfg_attr(not(feature = "saveanywhere"), allow(dead_code))]
 #[unsafe(naked)]
 pub unsafe extern "C" fn thiscall1(function: usize, this: usize, argument: usize) -> usize {
     core::arch::naked_asm!(

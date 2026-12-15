@@ -328,6 +328,88 @@ unsafe fn show_partner_half(menu: usize) {
 
     mark_partner_shown(menu);
     allow_exchange(menu);
+    hide_partner_marks(menu);
+}
+
+// --- Making the box not look like the partner ---
+
+/// The partner's portrait and condition monitor, as widgets of the screen.
+///
+/// The screen's setup (`0x005E59EA` onwards) asks its layout for instances by
+/// number and keeps the pointers: instance 4 at `+0x40C` and 2 at `+0x414`,
+/// which the layout names `iS_face_L` and `iS_condition_L`. `0x005E7C30`
+/// drives those two from the partner character and the other pair, `+0x408`
+/// and `+0x410`, from the one being played.
+///
+/// With the box in the partner's half they said, wrongly, whose items those
+/// were: more than one player, and the author, took the box for the partner.
+const PARTNER_MARKS: [usize; 2] = [0x40C, 0x414];
+
+/// Bit 0 of this word in a widget is "drawn" (`0x00880D30` sets and clears it).
+const WIDGET_FLAGS: usize = 0x54;
+
+/// `void __thiscall(widget, bool)`: shows or hides one widget.
+static SET_VISIBLE: AtomicUsize = AtomicUsize::new(0);
+
+/// One bit per entry of `PARTNER_MARKS` this module hid and has to show again.
+static MARKS_HIDDEN: AtomicUsize = AtomicUsize::new(0);
+
+pub fn set_widget_visibility(address: usize) {
+    SET_VISIBLE.store(address, Ordering::Relaxed);
+}
+
+/// The widget kept at `offset` of the menu, if it reads as an object.
+fn widget_at(menu: usize, offset: usize) -> Option<usize> {
+    let widget = crate::debug::memory::read_i32(menu + offset)? as u32 as usize;
+    (widget != 0 && widget.is_multiple_of(4)).then_some(widget)
+}
+
+/// Hides the partner's portrait and condition while the box is in their half.
+///
+/// # Safety
+/// `menu` must be the live menu object, and this the game's own thread: the
+/// game's routine is called to do the hiding.
+unsafe fn hide_partner_marks(menu: usize) {
+    let set_visible = SET_VISIBLE.load(Ordering::Relaxed);
+    if set_visible == 0 {
+        return;
+    }
+
+    for (bit, offset) in PARTNER_MARKS.iter().enumerate() {
+        let Some(widget) = widget_at(menu, *offset) else { continue };
+        let Some(flags) = crate::debug::memory::read_i32(widget + WIDGET_FLAGS) else { continue };
+
+        if flags & 1 == 0 {
+            continue;
+        }
+
+        crate::game::call::thiscall1(set_visible, widget, 0);
+        if MARKS_HIDDEN.fetch_or(1 << bit, Ordering::Relaxed) == 0 {
+            log_debug!("Box: partner portrait and condition hidden.");
+        }
+    }
+}
+
+/// Shows again whatever `hide_partner_marks` hid, once the box is gone.
+///
+/// # Safety
+/// As `hide_partner_marks`.
+unsafe fn show_partner_marks(menu: usize) {
+    let hidden = MARKS_HIDDEN.swap(0, Ordering::Relaxed);
+    let set_visible = SET_VISIBLE.load(Ordering::Relaxed);
+    if hidden == 0 || set_visible == 0 {
+        return;
+    }
+
+    for (bit, offset) in PARTNER_MARKS.iter().enumerate() {
+        if hidden & (1 << bit) == 0 {
+            continue;
+        }
+        if let Some(widget) = widget_at(menu, *offset) {
+            crate::game::call::thiscall1(set_visible, widget, 1);
+        }
+    }
+    log_debug!("Box gone: partner portrait and condition shown again.");
 }
 
 /// Puts the exchange field back to whatever the game had in it.
@@ -377,6 +459,9 @@ fn live_menu() -> Option<usize> {
 /// 782761984, `is_open` said yes, and the next redraw request drew a menu
 /// that no longer existed.
 pub fn forget_menu() {
+    // A rebuilt screen starts with its own widgets, all as the game made them.
+    MARKS_HIDDEN.store(0, Ordering::Relaxed);
+
     if MENU.swap(0, Ordering::Relaxed) != 0 {
         log_debug!("Menu object forgotten; the next draw records the new one.");
     }
@@ -633,6 +718,9 @@ extern "C" fn observe(menu: usize) {
                 // Safety: this is the object the game is drawing against right
                 // now, so it is alive and these are its own fields.
                 unsafe { show_partner_half(menu) };
+            } else {
+                // Safety: the same object, on the game's thread.
+                unsafe { show_partner_marks(menu) };
             }
         }
 

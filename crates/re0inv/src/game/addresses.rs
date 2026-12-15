@@ -87,6 +87,11 @@ pub struct Addresses {
     pub draw_panels: usize,
     /// The instruction after those three.
     pub draw_panels_continue: usize,
+    /// `void __thiscall(widget, bool)` - shows or hides one widget of a screen:
+    /// sets or clears bit 0 of `[widget+0x54]`. Starts `push esi; mov esi, ecx;
+    /// mov cl, [esp+8]`. The inventory screen calls it at `0x005E783B` and
+    /// around, on the widgets it keeps from `+0x408` to `+0x458`.
+    pub widget_set_visible: usize,
 
     // --- Door transition, all inside sDoorLoad::update at 0x00552300 ---
 
@@ -249,6 +254,7 @@ const JAN_2025: Addresses = Addresses {
 
     draw_panels: 0x005E_7240,
     draw_panels_continue: 0x005E_7246,
+    widget_set_visible: 0x0088_0D30,
 
     door_duration: 0x0055_2A13,
     door_duration_tail: 0x0055_2A21,
