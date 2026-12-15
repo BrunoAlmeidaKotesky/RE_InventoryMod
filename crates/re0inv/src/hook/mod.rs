@@ -204,6 +204,17 @@ pub unsafe fn install_all(addresses: &Addresses) -> Hooks {
         &HAS_AMMO_PROLOGUE,
     );
 
+    // `sub esp, 0x2C; push ebx; mov ebx, ecx` - six bytes.
+    const LOAD_AMMO_PROLOGUE: [u8; 6] = [0x83, 0xEC, 0x2C, 0x53, 0x8B, 0xD9];
+
+    reload::set_load_ammo_continue(addresses.bag_load_ammo_continue);
+    hooks.detour(
+        "Bag::load_ammo",
+        addresses.bag_load_ammo,
+        reload::load_ammo_stub as unsafe extern "C" fn() as usize,
+        &LOAD_AMMO_PROLOGUE,
+    );
+
     // Confirming an item: the saved slot must be a head, never a filler.
     confirm::set_continue(addresses.menu_confirm_continue);
     detour::jump_over(

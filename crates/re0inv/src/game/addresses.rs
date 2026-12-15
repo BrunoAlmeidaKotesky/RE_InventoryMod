@@ -70,6 +70,14 @@ pub struct Addresses {
     pub bag_has_ammo: usize,
     /// The instruction after those five.
     pub bag_has_ammo_continue: usize,
+    /// `bool __thiscall(Bag*)` - reloads the equipped weapon from the six slots:
+    /// gathers the piles of its ammunition, fills it to what `0x004DC880`
+    /// says it holds, clears emptied slots and runs `organize`. Starts
+    /// `sub esp, 0x2C; push ebx; mov ebx, ecx`, six bytes. One caller,
+    /// `0x0050595C`.
+    pub bag_load_ammo: usize,
+    /// The instruction after those three.
+    pub bag_load_ammo_continue: usize,
     /// Table of dwords indexed by item id: zero for an item that takes no
     /// ammunition, otherwise the ammunition's item id less `0x1F`
     /// (`mov ebx, [eax*4+0xCC6918]; add ebx, 0x1F` at `0x004DB200`).
@@ -255,6 +263,8 @@ const JAN_2025: Addresses = Addresses {
     bag_can_stack_continue: 0x004D_BC75,
     bag_has_ammo: 0x004D_B1D0,
     bag_has_ammo_continue: 0x004D_B1D6,
+    bag_load_ammo: 0x004D_B6B0,
+    bag_load_ammo_continue: 0x004D_B6B6,
     ammo_table: 0x00CC_6918,
 
     player_bag: 0x004D_C8E0,

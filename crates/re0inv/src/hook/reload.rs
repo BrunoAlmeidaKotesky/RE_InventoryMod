@@ -32,6 +32,8 @@
 //! question. For the reload the store is packed, as the game packs its six,
 //! and the window goes back to the weapon.
 //!
+//! The reload's one caller (`0x0050595C`) does not read the answer.
+//!
 //! Neither routine calls anything this mod hooks (the assert `0x00401F50`,
 //! the capacity lookup `0x004DC880`, and `organize` `0x004DA9D0`, which calls
 //! only lookups), and the store's lock is not held while the game runs.
@@ -53,6 +55,7 @@ const LOG_LIMIT: usize = 12;
 
 static AMMO_TABLE: AtomicUsize = AtomicUsize::new(0);
 static HAS_AMMO_CONTINUE: AtomicUsize = AtomicUsize::new(0);
+static LOAD_AMMO_CONTINUE: AtomicUsize = AtomicUsize::new(0);
 static FOUND: AtomicUsize = AtomicUsize::new(0);
 
 pub fn set_ammo_table(address: usize) {
@@ -61,6 +64,10 @@ pub fn set_ammo_table(address: usize) {
 
 pub fn set_has_ammo_continue(address: usize) {
     HAS_AMMO_CONTINUE.store(address, Ordering::Relaxed);
+}
+
+pub fn set_load_ammo_continue(address: usize) {
+    LOAD_AMMO_CONTINUE.store(address, Ordering::Relaxed);
 }
 
 /// Entry stub for "is there ammunition for the equipped weapon".
@@ -118,11 +125,65 @@ extern "C" fn has_ammo(bag: usize) -> u32 {
     u32::from(result.unwrap_or(false))
 }
 
+/// Entry stub for the reload itself.
+///
+/// # Safety
+/// As `has_ammo_stub`: `ecx` holds the bag, no stack arguments, `al` answers.
+#[unsafe(naked)]
+pub unsafe extern "C" fn load_ammo_stub() {
+    core::arch::naked_asm!(
+        "push ecx",
+        "call {handler}",
+        "add esp, 4",
+        "ret",
+        handler = sym load_ammo,
+    )
+}
+
+/// Calls the original reload, which the detour has jumped over the front of.
+///
+/// # Safety
+/// `LOAD_AMMO_CONTINUE` must hold the address of the instruction after the
+/// three displaced here, and the code there must still be the original's.
+#[unsafe(naked)]
+unsafe extern "C" fn original_load_ammo(_bag: usize) -> u32 {
+    core::arch::naked_asm!(
+        "mov ecx, [esp + 4]",
+        "call 2f",
+        "ret",
+        // The three instructions the detour overwrote.
+        "2:",
+        "sub esp, 0x2C",
+        "push ebx",
+        "mov ebx, ecx",
+        "jmp dword ptr [{continue_at}]",
+        continue_at = sym LOAD_AMMO_CONTINUE,
+    )
+}
+
+extern "C" fn load_ammo(bag: usize) -> u32 {
+    let result = std::panic::catch_unwind(|| {
+        if bag == 0 || !bag.is_multiple_of(4) {
+            return false;
+        }
+
+        let ask = || unsafe { original_load_ammo(bag) } & 0xFF != 0;
+        answer(bag as *mut Bag, Purpose::Reload, ask)
+    });
+
+    // Its one caller does not read the answer; "nothing loaded" is the
+    // honest one if this failed.
+    u32::from(result.unwrap_or(false))
+}
+
 /// What the game is about to do with the ammunition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Purpose {
     /// Only asking. The window goes back exactly where it was.
     Question,
+    /// Loading the weapon. The game has changed the six it was shown, and
+    /// may have emptied a slot among them.
+    Reload,
 }
 
 /// Asks the game in place, and if it says no, again with the ammunition
@@ -216,6 +277,18 @@ fn bring_ammo(bag: *mut Bag, ammo: i32, purpose: Purpose, mut ask: impl FnMut() 
             window.unpin(None);
             window.set_position(started_at);
         }
+        // The game packed the six it saw, which were not six neighbours:
+        // a slot it emptied is now a hole in the middle of the store. Packed
+        // here the way the game packs a bag, with the weapon found again
+        // afterwards and brought back into view.
+        Purpose::Reload if found => {
+            window.compact();
+            window.keep_equipped_visible();
+        }
+        Purpose::Reload => {
+            window.unpin(None);
+            window.set_position(started_at);
+        }
     });
 
     if found {
@@ -256,10 +329,11 @@ mod tests {
     }
 
     /// Twelve slots: the handgun equipped in the first, rounds in the tenth,
-    /// and the window on the weapon, as it is out in the world.
+    /// and the window on the weapon, as it is out in the world. The other
+    /// five are one-slot items; ids 5 to 9 would be two-slot weapons.
     fn rounds_five_rows_from_the_gun() -> *mut Bag {
         let owner = fresh_owner();
-        game_writes(owner, FIRST, &[HANDGUN, 2, 3, 5, 6, 7]);
+        game_writes(owner, FIRST, &[HANDGUN, 2, 3, 0x30, 0x31, 0x32]);
 
         let view = view_of(owner, FIRST);
         unsafe { (*view).equipped_index = 0 };
@@ -331,6 +405,65 @@ mod tests {
         });
 
         assert!(!bring_ammo(view, ROUNDS, Purpose::Question, || game_has_ammo(view)));
+    }
+
+    /// The game's reload, reduced to what matters here: everything from the
+    /// first pile of rounds among the six goes into the equipped weapon, and
+    /// the emptied slot is cleared.
+    fn game_reloads(view: *mut Bag) -> bool {
+        let mut bag = unsafe { view.read_volatile() };
+        let Ok(weapon) = usize::try_from(bag.equipped_index) else {
+            return false;
+        };
+        let Some(pile) = bag.items.iter().position(|item| item.id == ROUNDS && item.count != 0) else {
+            return false;
+        };
+
+        bag.items[weapon].count += bag.items[pile].count;
+        bag.items[pile] = Item::EMPTY;
+        unsafe { view.write_volatile(bag) };
+        true
+    }
+
+    #[test]
+    fn a_reload_takes_rounds_from_out_of_view_and_leaves_the_store_packed() {
+        let _turn = serial();
+        let view = rounds_five_rows_from_the_gun();
+
+        assert!(bring_ammo(view, ROUNDS, Purpose::Reload, || game_reloads(view)));
+
+        let (items, equipped, pinned) = registry::with_view(view, |window| {
+            (window.store().as_slice().to_vec(), window.equipped(), window.is_pinned())
+        })
+        .unwrap();
+
+        assert!(!pinned);
+        assert!(items.iter().all(|item| item.id != ROUNDS), "{items:?}");
+        assert_eq!(items[0], Item { id: HANDGUN, count: 1 + 15 });
+        assert_eq!(equipped, Some(0));
+
+        // Nothing else was lost, and no hole is left before an item.
+        let ids: Vec<i32> = items.iter().map(|item| item.id).filter(|id| *id != 0).collect();
+        assert_eq!(ids, [HANDGUN, 2, 3, 0x30, 0x31, 0x32]);
+        let last = items.iter().rposition(|item| !item.is_empty()).unwrap();
+        assert!(items[..=last].iter().all(|item| !item.is_empty()));
+
+        // And the game is looking at the weapon again.
+        let bag = unsafe { view.read_volatile() };
+        assert_eq!(bag.items[bag.equipped_index as usize].id, HANDGUN);
+    }
+
+    #[test]
+    fn a_reload_that_finds_nothing_leaves_everything_where_it_was() {
+        let _turn = serial();
+        let view = rounds_five_rows_from_the_gun();
+
+        assert!(!bring_ammo(view, ROUNDS, Purpose::Reload, || false));
+
+        let state = registry::with_view(view, |window| {
+            (window.position(), window.is_pinned(), window.store().get(9))
+        });
+        assert_eq!(state, Some((0, false, Some(Item { id: ROUNDS, count: 15 }))));
     }
 
     #[test]
