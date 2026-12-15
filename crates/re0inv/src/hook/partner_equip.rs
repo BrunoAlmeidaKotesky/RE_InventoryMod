@@ -135,6 +135,79 @@ mod tests {
         bag.items.iter().map(|item| item.id).collect()
     }
 
+    /// What the stand-in below finds in `ecx` after the displaced
+    /// `mov ecx, [0xDCBF44]` is redone against this instead.
+    static STAND_IN_OWNER: usize = 7;
+
+    /// Stands in for the rest of `0x0057F5A0`: answers what it was given in
+    /// `ecx`.
+    #[unsafe(naked)]
+    unsafe extern "C" fn rest_of_routine() {
+        core::arch::naked_asm!("mov eax, ecx", "ret")
+    }
+
+    /// Enters the stub with a known value in every register the routine's
+    /// caller expects back, and answers `ecx` as the routine received it in
+    /// the low half and how many registers came back changed in the high.
+    #[unsafe(naked)]
+    unsafe extern "C" fn enter_and_watch() -> u32 {
+        core::arch::naked_asm!(
+            "push ebx",
+            "push esi",
+            "push edi",
+            "push ebp",
+            "mov ebx, 0x11111111",
+            "mov esi, 0x22222222",
+            "mov edi, 0x33333333",
+            "mov ebp, 0x44444444",
+            "mov edx, 0x55555555",
+            "call {stub}",
+            "and eax, 0xFFFF",
+            "cmp ebx, 0x11111111",
+            "je 2f",
+            "add eax, 0x10000",
+            "2:",
+            "cmp esi, 0x22222222",
+            "je 3f",
+            "add eax, 0x10000",
+            "3:",
+            "cmp edi, 0x33333333",
+            "je 4f",
+            "add eax, 0x10000",
+            "4:",
+            "cmp ebp, 0x44444444",
+            "je 5f",
+            "add eax, 0x10000",
+            "5:",
+            "cmp edx, 0x55555555",
+            "je 6f",
+            "add eax, 0x10000",
+            "6:",
+            "pop ebp",
+            "pop edi",
+            "pop esi",
+            "pop ebx",
+            "ret",
+            stub = sym equip_stub,
+        )
+    }
+
+    #[test]
+    fn the_stub_leaves_every_register_alone_and_redoes_the_displaced_load() {
+        let _turn = serial();
+        set_owner_holder(&STAND_IN_OWNER as *const usize as usize);
+        set_continue(rest_of_routine as unsafe extern "C" fn() as usize);
+
+        // Many rounds: a stack left one word off survives a call or two.
+        for round in 0..2000 {
+            // Safety: the stub is entered as the detour enters it, with the
+            // return address on top of the stack and nothing else.
+            let answer = unsafe { enter_and_watch() };
+            assert_eq!(answer >> 16, 0, "registers changed, round {round}");
+            assert_eq!(answer & 0xFFFF, 7, "round {round}");
+        }
+    }
+
     #[test]
     fn a_handgun_on_the_other_page_is_brought_into_the_six() {
         let _turn = serial();

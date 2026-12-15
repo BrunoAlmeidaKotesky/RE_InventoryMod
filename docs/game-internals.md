@@ -1121,8 +1121,21 @@ not been established.
 
 Everything else that takes a bag from an accessor was read and uses one slot,
 by a cursor of the screen (`+0x2B4`, `+0x2B8`, `+0x2BC`), the equipped index
-or the personal item, or passes the bag to one of the routines above. One
-site was not settled: `0x005E1148`, which hands the bag to a virtual call.
+or the personal item, or passes the bag to one of the routines above.
+
+`0x005E1148` (in `0x005E1020`, the screen that asks whether to take an item
+just found) keeps the played bag in `ebx` across a virtual call that has
+nothing to do with it, and at `0x005E12BD` passes it to the slot-finding
+helper `0x004DAFB0` with the item and count from `+0x390` and `+0x394`. The
+helper asks count_empty, first_empty and can_stack, all three hooked, so the
+question "is there room for this" is answered over the whole store.
+
+Three of the detours above are entered in the test suite rather than only in
+the game: the two counts and the partner's handgun are called through their
+stubs with a stand-in for the rest of the routine, two thousand rounds each,
+checking the arguments, the answer, the stack and, for the handgun, every
+register the routine's caller expects back. None of the three has been seen
+firing in a played session yet.
 
 ## The inventory screen's widgets
 

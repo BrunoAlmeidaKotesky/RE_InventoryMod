@@ -244,6 +244,76 @@ mod tests {
         assert_eq!(out_of_view_total(view, CHARM), 1);
     }
 
+    /// What the stand-ins below find in `ecx` after the displaced
+    /// `mov ecx, [0xDCBF44]` is redone against this instead.
+    static STAND_IN_OWNER: usize = 7;
+
+    /// Stands in for the rest of `0x005AF2C0`: answers from both stack
+    /// arguments and from `ecx`, and removes the arguments as the original
+    /// does. A stub that lost an argument, or left the stack off by a word,
+    /// gives a wrong answer or does not come back at all.
+    #[unsafe(naked)]
+    unsafe extern "C" fn rest_of_count() {
+        core::arch::naked_asm!(
+            "mov eax, [esp + 4]",
+            "imul eax, eax, 1000",
+            "add eax, [esp + 8]",
+            "add eax, ecx",
+            "ret 8",
+        )
+    }
+
+    /// The same for `0x004DD6A0`, entered after its `sub esp, 8`, `push ebx`
+    /// and `push esi`, which it takes back the way the original's end does.
+    #[unsafe(naked)]
+    unsafe extern "C" fn rest_of_owner_count() {
+        core::arch::naked_asm!(
+            "pop esi",
+            "pop ebx",
+            "add esp, 8",
+            "mov eax, [esp + 4]",
+            "imul eax, eax, 1000",
+            "add eax, [esp + 8]",
+            "add eax, ecx",
+            "ret 8",
+        )
+    }
+
+    #[test]
+    fn the_count_stub_carries_both_arguments_through_and_the_answer_back() {
+        let _turn = serial();
+        set_owner_holder(&STAND_IN_OWNER as *const usize as usize);
+        set_continue(rest_of_count as unsafe extern "C" fn() as usize);
+
+        // Safety: the stub is entered the way the detour enters it, as the
+        // `__stdcall` routine it stands in front of.
+        let stub: extern "stdcall" fn(i32, u32) -> i32 =
+            unsafe { std::mem::transmute(count_item_stub as unsafe extern "C" fn()) };
+
+        // Many rounds: a stack left one word off survives a call or two.
+        for round in 0..2000 {
+            assert_eq!(stub(2, 0x5B), 2000 + 0x5B + 7, "round {round}");
+            assert_eq!(stub(5, 0x5A), 5000 + 0x5A + 7, "round {round}");
+        }
+    }
+
+    #[test]
+    fn the_owner_count_stub_carries_the_owner_and_both_arguments_through() {
+        let _turn = serial();
+        set_owner_count_continue(rest_of_owner_count as unsafe extern "C" fn() as usize);
+
+        // Safety: entered as the `__thiscall` method it stands in front of.
+        let stub: extern "thiscall" fn(usize, i32, u32) -> i32 =
+            unsafe { std::mem::transmute(owner_count_stub as unsafe extern "C" fn()) };
+
+        // An owner that is no address at all: the handler must refuse to
+        // look for a store behind it and hand the original's answer back.
+        for round in 0..2000 {
+            assert_eq!(stub(3, 5, 0x5A), 3 + 5000 + 0x5A, "round {round}");
+            assert_eq!(stub(9, 2, 0x5B), 9 + 2000 + 0x5B, "round {round}");
+        }
+    }
+
     #[test]
     fn a_bag_that_is_not_ours_adds_nothing() {
         let _turn = serial();
