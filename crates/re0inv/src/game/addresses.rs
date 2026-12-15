@@ -86,6 +86,12 @@ pub struct Addresses {
     pub count_item: usize,
     /// The instruction after that one.
     pub count_item_continue: usize,
+    /// `void()` - equips the partner with a handgun from their six slots:
+    /// item 3 if one is there, else item 4. Case 13 of the dispatcher at
+    /// `0x00583260`. Starts `mov ecx, [0xDCBF44]`, six bytes.
+    pub partner_equip_handgun: usize,
+    /// The instruction after that one.
+    pub partner_equip_handgun_continue: usize,
     /// Global holding the object the two bags live in, at `+0x20` and `+0x60`:
     /// what the game loads into `ecx` before calling the by-id accessor.
     pub bag_owner_holder: usize,
@@ -278,6 +284,8 @@ const JAN_2025: Addresses = Addresses {
     bag_load_ammo_continue: 0x004D_B6B6,
     count_item: 0x005A_F2C0,
     count_item_continue: 0x005A_F2C6,
+    partner_equip_handgun: 0x0057_F5A0,
+    partner_equip_handgun_continue: 0x0057_F5A6,
     bag_owner_holder: 0x00DC_BF44,
     ammo_table: 0x00CC_6918,
 

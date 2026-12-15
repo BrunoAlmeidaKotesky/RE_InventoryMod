@@ -8,6 +8,7 @@ pub mod bag;
 pub mod confirm;
 pub mod detour;
 pub mod panel;
+pub mod partner_equip;
 pub mod patch;
 pub mod reload;
 pub mod search;
@@ -226,6 +227,16 @@ pub unsafe fn install_all(addresses: &Addresses) -> Hooks {
         "count_item",
         addresses.count_item,
         tally::count_item_stub as unsafe extern "C" fn() as usize,
+        &COUNT_ITEM_PROLOGUE,
+    );
+
+    // The same first instruction as `count_item`: `mov ecx, [0xDCBF44]`.
+    partner_equip::set_continue(addresses.partner_equip_handgun_continue);
+    partner_equip::set_owner_holder(addresses.bag_owner_holder);
+    hooks.detour(
+        "partner_equip_handgun",
+        addresses.partner_equip_handgun,
+        partner_equip::equip_stub as unsafe extern "C" fn() as usize,
         &COUNT_ITEM_PROLOGUE,
     );
 

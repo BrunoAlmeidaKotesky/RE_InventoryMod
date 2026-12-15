@@ -460,6 +460,23 @@ pub fn view_of_character(character_id: i32) -> Option<*mut crate::game::inventor
     (!view.is_null()).then_some(view)
 }
 
+/// The view the game is handed for the partner's bag, or `None` when there
+/// is no partner. Calls into the game, so only from the game's own thread.
+pub fn view_of_partner() -> Option<*mut crate::game::inventory::Bag> {
+    let addresses = addresses()?;
+
+    let owner = crate::debug::memory::read_i32(addresses.bag_owner_holder)? as u32 as usize;
+    if owner == 0 || !owner.is_multiple_of(4) {
+        return None;
+    }
+
+    let offset = bag_offset(owner, addresses.partner_character, &addresses)?;
+
+    // Safety: the same owner and offset the partner accessor would answer with.
+    let view = unsafe { registry::view_for(owner, offset) };
+    (!view.is_null()).then_some(view)
+}
+
 /// Whether the game would count this character's items at all.
 ///
 /// `0x005AF2C0` answers zero when the word at `+0x1030` of the character is
