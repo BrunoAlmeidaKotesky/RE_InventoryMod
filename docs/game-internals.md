@@ -1092,6 +1092,38 @@ exists equips the slot found: `0x0050DC70`, `0x004DB2F0(slot)`, then
 callers are `0x0056AD21` and `0x0056ADC1`. It does not check the bag for
 null.
 
+### The full list (three passes, 2026-12-15)
+
+Every routine found that walks the six slots, in the inventory module
+(`0x004DA000`-`0x004DE100`) and outside it, and how each stands.
+
+| Routine | What it walks for | Status |
+|---|---|---|
+| `0x004DB440` first_empty, `0x004DB480` count_empty | an empty slot, the number of them | hooked |
+| `0x004DB130` find_item (with `0x004DBD60`; `0x004DBDB0` is a kind check, not a walk) | an item id | hooked: the window sweeps the store |
+| `0x004DBC70` can_stack, then `0x004DC070` merge | piles with room | hooked: the window goes to the pile |
+| `0x004DB1D0`, `0x004DB6B0` | ammunition for the equipped weapon | hooked: weapon row held, rest slid |
+| `0x005AF2C0`, `0x004DD6A0` | total count of an item (the leech charms) | hooked: out-of-view piles added |
+| `0x0057F5A0` | the partner's handgun, 3 then 4 | hooked: window moved first |
+| `0x004DA9D0` organize | packs the six it is given | left on the six on purpose |
+| `0x004DC300`, `0x004DC370` | copy a bag from and to a save record | the game's own bags; the side file carries the rest |
+| `0x004DC540`, `0x004DDA30` | zero both bags, then the starting items | resets; the store starts over with them |
+| combine, block at `0x005DA01C` | Molotov piles (`0x0E`) to top up with what was just made | not hooked: a pile on the other page is not joined, and a second pile appears. Nothing is lost |
+| submenu handler `0x005E36A1`, loop at `0x005E3720` | the slot holding `0x0E` after an add that merged, to equip it | covered by can_stack, which leaves the window on that pile |
+
+`0x004DDA30` takes the owner in `ecx`, zeroes both bags and adds fixed
+starting items, choosing by `[[0xDCBE9C]+0x5C]` (0, 1 or 2). Its callers are
+`0x00405460` and `0x00406430` (reached by jumps from `0x00405060`),
+`0x0059CF60`, `0x0059DF90`, the constructor `0x004DC600`, and `0x0060F8F0`,
+which the room manager calls only when that mode is 2. Which game mode each
+value is, and whether any of these runs in the middle of a playthrough, has
+not been established.
+
+Everything else that takes a bag from an accessor was read and uses one slot,
+by a cursor of the screen (`+0x2B4`, `+0x2B8`, `+0x2BC`), the equipped index
+or the personal item, or passes the bag to one of the routines above. One
+site was not settled: `0x005E1148`, which hands the bag to a virtual call.
+
 ## The inventory screen's widgets
 
 The screen is laid out by `ui\20_sub\sub` (a `GUI` resource in
