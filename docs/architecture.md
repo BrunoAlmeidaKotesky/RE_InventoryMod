@@ -82,19 +82,21 @@ juggling.
 | `0x004DB440` | index of the first empty slot, or `-1` | entry point |
 | `0x004DB480` | number of empty slots | entry point |
 | `0x004DBD60` | search by item id | entry point |
-| `0x004DC300` | search by item id, variant | entry point |
-| `0x004DC370` | search by item id, variant | entry point |
 | `0x004DC070` | find a combination partner | entry point |
-| `0x004DB1D0` | walks after reading the equipped index | entry point, more state |
-| `0x004DB6B0` | same, two loops | entry point, more state |
+| `0x004DB1D0` | is there ammunition for the equipped weapon | entry point |
+| `0x004DB6B0` | reloads the equipped weapon | entry point |
 | `0x004DA9D0` | fills three output indices, six loops | largest, needs study |
 
 Two more reach a bag through an accessor rather than receiving one:
 `0x0057F5A0` and `0x005AF2C0`.
 
-Each becomes a reimplementation against the full store rather than the view.
-The semantics are simple — find, count, search — so these are ordinary Rust, not
-assembly.
+That was the plan. What shipped is less: none is reimplemented. Each hook
+arranges for the six the game is shown to contain what it is looking for —
+the window is moved, or a row held while the others slide — and then lets the
+game's own routine run on them. `docs/game-internals.md` has each one, and
+which were found unhooked by the audit of 2026-12-15 (reloading, the item
+count, the partner's handgun). `0x004DA9D0` is `organize`; it packs the six it
+is given and is left alone.
 
 ## Invariants the store must maintain
 

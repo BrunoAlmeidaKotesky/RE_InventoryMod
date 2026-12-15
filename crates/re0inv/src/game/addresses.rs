@@ -63,6 +63,50 @@ pub struct Addresses {
     pub bag_can_stack: usize,
     /// The fourth instruction of that function: `mov edi, ecx`.
     pub bag_can_stack_continue: usize,
+    /// `bool __thiscall(Bag*)` - whether the six slots hold ammunition for the
+    /// equipped weapon. Starts `push ecx; push ebx; push esi; push edi;
+    /// mov edi, ecx`, six bytes. Called from the player's code at
+    /// `0x004EFFA9`, `0x004F75E2`, `0x004F7EAB` and `0x004F8597`.
+    pub bag_has_ammo: usize,
+    /// The instruction after those five.
+    pub bag_has_ammo_continue: usize,
+    /// `bool __thiscall(Bag*)` - reloads the equipped weapon from the six slots:
+    /// gathers the piles of its ammunition, fills it to what `0x004DC880`
+    /// says it holds, clears emptied slots and runs `organize`. Starts
+    /// `sub esp, 0x2C; push ebx; mov ebx, ecx`, six bytes. One caller,
+    /// `0x0050595C`.
+    pub bag_load_ammo: usize,
+    /// The instruction after those three.
+    pub bag_load_ammo_continue: usize,
+    /// `int __stdcall(character_id, item_id)` - the total count of an item in
+    /// a character's six slots, or zero outright when the character's word at
+    /// `+0x1030` is not positive. Starts `mov ecx, [0xDCBF44]`, six bytes.
+    /// Called at `0x005AF9E4` (character 2, item `0x5B`) and `0x005AF9F5`
+    /// (character 5, item `0x5A`).
+    pub count_item: usize,
+    /// The instruction after that one.
+    pub count_item_continue: usize,
+    /// `int __thiscall(owner, character_id, item_id)` - the same count taken
+    /// from `owner+0x20` or `+0x60` directly. Starts `sub esp, 8; push ebx;
+    /// push esi`, five bytes. Called from `0x004DD860` (which adds the blue
+    /// charms of character 5 and the green of character 2, and is compared
+    /// with 100 at `0x00403936`), and at `0x004039BD` and `0x004039ED`.
+    pub owner_count_item: usize,
+    /// The instruction after those three.
+    pub owner_count_item_continue: usize,
+    /// `void()` - equips the partner with a handgun from their six slots:
+    /// item 3 if one is there, else item 4. Case 13 of the dispatcher at
+    /// `0x00583260`. Starts `mov ecx, [0xDCBF44]`, six bytes.
+    pub partner_equip_handgun: usize,
+    /// The instruction after that one.
+    pub partner_equip_handgun_continue: usize,
+    /// Global holding the object the two bags live in, at `+0x20` and `+0x60`:
+    /// what the game loads into `ecx` before calling the by-id accessor.
+    pub bag_owner_holder: usize,
+    /// Table of dwords indexed by item id: zero for an item that takes no
+    /// ammunition, otherwise the ammunition's item id less `0x1F`
+    /// (`mov ebx, [eax*4+0xCC6918]; add ebx, 0x1F` at `0x004DB200`).
+    pub ammo_table: usize,
 
     /// `Bag* __thiscall(owner)` - the played character's bag. Called by the
     /// panel drawing code every frame, which makes it the one that matters.
@@ -87,6 +131,16 @@ pub struct Addresses {
     pub draw_panels: usize,
     /// The instruction after those three.
     pub draw_panels_continue: usize,
+    /// `void __thiscall(widget, bool)` - shows or hides one widget of a screen:
+    /// sets or clears bit 0 of `[widget+0x54]`. Starts `push esi; mov esi, ecx;
+    /// mov cl, [esp+8]`. The inventory screen calls it at `0x005E783B` and
+    /// around, on the widgets it keeps from `+0x408` to `+0x458`.
+    pub widget_set_visible: usize,
+    /// `void* __cdecl()` - makes a `cGUIObjText`: `0x180` bytes from the GUI
+    /// allocator, then the constructor `0x008964D0`.
+    pub gui_text_factory: usize,
+    /// The vtable that constructor sets. Slot 23 is "set the text".
+    pub gui_text_vtable: usize,
 
     // --- Door transition, all inside sDoorLoad::update at 0x00552300 ---
 
@@ -161,6 +215,24 @@ pub struct Addresses {
     /// The first instruction past the whole check, where both item ids are
     /// still in `ebx` and `esi` and nothing is pending on the stack.
     pub exchange_partner_skip: usize,
+    /// `test ebx, 0x80080`, six bytes: "left" in the browsing handler. What
+    /// follows either wraps inside the six (`0x005E2185`, when the screen's
+    /// mode is 3) or steps from the left column onto the personal item
+    /// (`0x005E2224`).
+    pub menu_browse_left: usize,
+    /// The exchange command's handler, reached through the submenu's table at
+    /// `0x005E57D8` (entry 5): checks `+0x28B`, shows the partner half, zeroes
+    /// `+0x2BC` and sets phase 7.
+    pub menu_enter_exchange: usize,
+    /// `mov dword ptr [edi+0x294], 6`, ten bytes: back to the submenu, from
+    /// the partner half (`0x005E3BA2`, `0x005E3BB3`) and from choosing a
+    /// second item (`0x005E4BE8`, `0x005E4BF9`).
+    pub menu_exchange_cancel: usize,
+    /// `void __thiscall(menu)` - called by the game before it sets phase 2
+    /// after an exchange (`0x005E4440`) and when a submenu is cancelled.
+    pub menu_leave_exchange: usize,
+    /// `test ebx, 0x20020`, six bytes: "right" in the partner half's handler.
+    pub menu_exchange_right: usize,
 
     // --- Saving and loading ---
 
@@ -237,6 +309,18 @@ const JAN_2025: Addresses = Addresses {
     bag_find_item_continue: 0x004D_B135,
     bag_can_stack: 0x004D_BC70,
     bag_can_stack_continue: 0x004D_BC75,
+    bag_has_ammo: 0x004D_B1D0,
+    bag_has_ammo_continue: 0x004D_B1D6,
+    bag_load_ammo: 0x004D_B6B0,
+    bag_load_ammo_continue: 0x004D_B6B6,
+    count_item: 0x005A_F2C0,
+    count_item_continue: 0x005A_F2C6,
+    owner_count_item: 0x004D_D6A0,
+    owner_count_item_continue: 0x004D_D6A5,
+    partner_equip_handgun: 0x0057_F5A0,
+    partner_equip_handgun_continue: 0x0057_F5A6,
+    bag_owner_holder: 0x00DC_BF44,
+    ammo_table: 0x00CC_6918,
 
     player_bag: 0x004D_C8E0,
     partner_bag: 0x004D_CA00,
@@ -249,6 +333,9 @@ const JAN_2025: Addresses = Addresses {
 
     draw_panels: 0x005E_7240,
     draw_panels_continue: 0x005E_7246,
+    widget_set_visible: 0x0088_0D30,
+    gui_text_factory: 0x0089_AA70,
+    gui_text_vtable: 0x00D2_6678,
 
     door_duration: 0x0055_2A13,
     door_duration_tail: 0x0055_2A21,
@@ -276,6 +363,11 @@ const JAN_2025: Addresses = Addresses {
     exchange_partner_check: 0x005E_40E3,
     exchange_partner_room: 0x0052_6490,
     exchange_partner_skip: 0x005E_41AD,
+    menu_browse_left: 0x005E_2158,
+    menu_enter_exchange: 0x005E_3A48,
+    menu_exchange_cancel: 0x005E_50F7,
+    menu_leave_exchange: 0x005D_C270,
+    menu_exchange_right: 0x005E_3E1A,
 
     save_slot: 0x0061_36D9,
     load_slot: 0x0061_27E1,

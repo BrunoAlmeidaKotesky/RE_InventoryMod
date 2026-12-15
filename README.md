@@ -57,13 +57,18 @@ no original file is touched.
 
 **Scrolling the inventory.** With the cursor on the bottom row, press down
 once more and the panel scrolls. Clicking the right stick, or Page Up / Page
-Down on keyboard, scroll too. It wraps around at the end.
+Down on keyboard, scroll too. It wraps around at the end. A small counter
+next to the panel, like `7-12 / 12`, says which slots you are looking at.
 
 **Item box.** Use a typewriter and there is a new option in its prompt. The
-box opens where the partner's inventory usually is, and you move things with
-Exchange in either direction. If you are next to a typewriter with the
-inventory open, Home (or clicking the left stick) also opens it. It closes
-when you close the inventory.
+box opens on the left, where the partner's inventory usually is, under the
+title ITEM BOX and its own counter. To move something, put the cursor on it
+(or on an empty slot, to take something out) and press left: the cursor
+walks into the box, and confirming on a slot there swaps the two. Press
+right on the box's right edge, or cancel, to walk back. The Exchange command
+does the same thing and still works. If you are next to a typewriter with
+the inventory open, Home (or clicking the left stick) also opens the box. It
+closes when you close the inventory.
 
 **Combine.** The row with the first item you picked stays on screen while
 the rest scrolls, so the second item can be on any page.

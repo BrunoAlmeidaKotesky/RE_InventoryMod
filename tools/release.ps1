@@ -147,9 +147,12 @@ modified, so verifying the game files on Steam reports nothing." })
 HOW TO USE
 - Inventory: with the cursor on the bottom row, press down again to scroll.
   The right stick click and Page Up / Page Down also scroll.
-- Item box: use a typewriter and pick the new choice on its prompt. Move
-  items with Exchange, both ways. Home or a left stick click also opens it
-  near a typewriter.
+- Item box: use a typewriter and pick the new choice on its prompt. With
+  the cursor on an item (or on an empty slot, to take something out), press
+  left to walk into the box and confirm on a slot there to swap the two.
+  Right on the box's right edge, or cancel, walks back. Exchange does the
+  same and still works. Home or a left stick click also opens the box near
+  a typewriter.
 - Combine: the first item's row stays on screen while the rest scrolls, so
   the second item can be on any page.
 $(if ($variant.Features -match 'saveanywhere') { "- Save anywhere: press F5, or click both sticks together, and the save
@@ -197,8 +200,11 @@ COMO USAR
 - Inventario: com o cursor na ultima fileira, aperte para baixo de novo para
   rolar. Clique do analogico direito e Page Up / Page Down tambem rolam.
 - Bau de itens: use uma maquina de escrever e escolha a opcao nova na
-  mensagem dela. Mova itens com o Exchange, nos dois sentidos. Home ou clique
-  do analogico esquerdo tambem abre perto de uma maquina.
+  mensagem dela. Com o cursor num item (ou num slot vazio, para tirar algo
+  do bau), aperte para a esquerda para entrar no bau e confirme num slot de
+  la para trocar os dois. Direita na borda direita do bau, ou cancelar,
+  volta. O Exchange faz o mesmo e continua funcionando. Home ou clique do
+  analogico esquerdo tambem abre o bau perto de uma maquina.
 - Combine: a fileira do primeiro item fica na tela enquanto o resto rola,
   entao o segundo item pode estar em qualquer pagina.
 $(if ($variant.Features -match 'saveanywhere') { "- Salvar em qualquer lugar: aperte F5, ou clique os dois analogicos juntos,

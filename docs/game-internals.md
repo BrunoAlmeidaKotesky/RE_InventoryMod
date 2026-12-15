@@ -276,15 +276,21 @@ jb   .loop
 | `0x004DB440` | `(Bag*)` | index of the first empty slot, or `-1` |
 | `0x004DB480` | `(Bag*)` | number of empty slots |
 | `0x004DBD60` | `(Bag*, int)` | search by item id |
-| `0x004DC300` | `(Bag*, int)` | search by item id, variant |
-| `0x004DC370` | `(Bag*, int)` | search by item id, variant |
+| `0x004DC300` | `(Bag*, record*)` | not a search: copies a 56-byte save record into the bag (six items, personal item, equipped index) |
+| `0x004DC370` | `(Bag*, record*)` | the reverse: copies the bag out into a save record |
 | `0x004DC070` | `(Bag*, int)` | find a combination partner; consults a table at `0x00CC69E0` indexed as `arg * 15 + item` |
-| `0x004DB1D0` | `(Bag*)` | reads the equipped index at `+0x3C`, then walks |
-| `0x004DB6B0` | `(Bag*)` | same, two loops |
+| `0x004DB1D0` | `(Bag*)` | is there ammunition for the equipped weapon; see "Reloading" |
+| `0x004DB6B0` | `(Bag*)` | the reload itself; see "Reloading" |
 | `0x004DA9D0` | `(…, out*)` | initialises three output indices to `-1`, six loops |
 
 Two more sit outside the module and reach a bag through an accessor:
-`0x0057F5A0` (does the player hold item 3 or 4) and `0x005AF2C0`.
+`0x0057F5A0` (equips the partner with handgun 3 or 4) and `0x005AF2C0` (total
+count of an item for a character). See "Walks of the six that needed a hook".
+
+`0x004DC300` and `0x004DC370` were listed here as searches until 2026-12-15;
+read in full they compare nothing. They are called in pairs from
+`0x004DDCE0` and `0x004DDDD0`, on the owner's own `+0x20` and `+0x60`, by the
+slot load (`0x006127D0`) and the slot save (`0x006136D0`).
 
 ### Where the slot count is encoded
 
@@ -1030,3 +1036,136 @@ preselects entry 4 (`0x005E2094`), and Combine's second cursor starts at slot
 The manager also holds the "partner within reach" flag at `+0x25`, tested by
 the partner-half validation (`0x005E3B9E`) and, at `0x005E299E`, by the whole
 of phase 3, which takes another path when it is set.
+
+## Walks of the six that needed a hook (audit of 2026-12-15)
+
+Every routine that walks the six slots sees only the window. An audit of the
+list above against what is hooked found four that were not, each read in
+full.
+
+### Reloading: `0x004DB1D0` and `0x004DB6B0`
+
+Both are `__thiscall(Bag*)` with no stack arguments, a plain `ret`, and the
+answer in `al`. Both start from the equipped index at `+0x3C` and look the
+weapon's id up in a table of dwords: `mov ebx, [eax*4+0xCC6918]; add ebx,
+0x1F` (`0x004DB200`). Zero in the table means the weapon takes no ammunition;
+otherwise the sum is the ammunition's item id. Neither looks at the personal
+item or treats the filler specially.
+
+`0x004DB1D0` only asks: a slot among the six with that id and a count that is
+not zero (`0x004DB22D`, `0x004DB24B`). Its callers, all in the player's code
+and all reaching the bag through `0x0050DC70`: `0x004EFFA9`, `0x004F75E2`
+(asserts on a no), `0x004F7EAB`, `0x004F8597`.
+
+`0x004DB6B0` reloads: the matching slots are gathered, sorted by count
+ascending, and poured into the weapon up to what `0x004DC880(id)` says it
+holds (`[0xCC6E40 + id*4]` for ids below `0x38`, 10 for `0x5A` and `0x5B`, 1
+otherwise). An emptied slot is zeroed (`0x004DB873`), a partial one
+decremented (`0x004DB897`), the weapon's count set (`0x004DB8BA`), and
+`organize` (`0x004DA9D0`) run if a slot was emptied. One caller,
+`0x0050595C`, which does not read the answer.
+
+Neither calls anything hooked: the assert, `0x004DC880`, and `organize`,
+which calls only `0x004DC820`, `0x004DC880` and `0x004DD580`.
+
+The hooks hold the weapon's row in view and slide the other two over the rest
+of the store until the ammunition shows, then let the game's own routine run.
+
+### Counting an item: `0x005AF2C0`
+
+`int __stdcall(character_id, item_id)`, `ret 8`. Starts `mov ecx,
+[0xDCBF44]`, the object the two bags live in, and calls the by-id accessor.
+Answers zero outright when `[character+0x1030]` is not positive
+(`0x00522DF0` is `mov eax, [ecx+0x1030]`): the played character when the id
+is theirs (`0x005AF330`), the partner otherwise. Then sums the counts of the
+slots whose id matches (`0x005AF3B8`, `0x005AF3D6`). Called from
+`0x005AF8E0` at `0x005AF9E4` (character 2, item `0x5B`) and `0x005AF9F5`
+(character 5, item `0x5A`); the sums go to `+0x2BC`, `+0x2C0` and `+0x2C4` of
+a screen object. Which mode shows that total has not been confirmed.
+
+### Equipping the partner: `0x0057F5A0`
+
+`void()`. Fetches the partner's bag with `0x004DCA00`, walks the six for item
+3 (`0x0057F61F`) and then for item 4 (`0x0057F64D`), and if the partner
+exists equips the slot found: `0x0050DC70`, `0x004DB2F0(slot)`, then
+`0x0050D870` on the partner. Case 13 of the switch at `0x00583260`, whose
+callers are `0x0056AD21` and `0x0056ADC1`. It does not check the bag for
+null.
+
+### The full list (three passes, 2026-12-15)
+
+Every routine found that walks the six slots, in the inventory module
+(`0x004DA000`-`0x004DE100`) and outside it, and how each stands.
+
+| Routine | What it walks for | Status |
+|---|---|---|
+| `0x004DB440` first_empty, `0x004DB480` count_empty | an empty slot, the number of them | hooked |
+| `0x004DB130` find_item (with `0x004DBD60`; `0x004DBDB0` is a kind check, not a walk) | an item id | hooked: the window sweeps the store |
+| `0x004DBC70` can_stack, then `0x004DC070` merge | piles with room | hooked: the window goes to the pile |
+| `0x004DB1D0`, `0x004DB6B0` | ammunition for the equipped weapon | hooked: weapon row held, rest slid |
+| `0x005AF2C0`, `0x004DD6A0` | total count of an item (the leech charms) | hooked: out-of-view piles added |
+| `0x0057F5A0` | the partner's handgun, 3 then 4 | hooked: window moved first |
+| `0x004DA9D0` organize | packs the six it is given | left on the six on purpose |
+| `0x004DC300`, `0x004DC370` | copy a bag from and to a save record | the game's own bags; the side file carries the rest |
+| `0x004DC540`, `0x004DDA30` | zero both bags, then the starting items | resets; the store starts over with them |
+| combine, block at `0x005DA01C` | Molotov piles (`0x0E`) to top up with what was just made | not hooked: a pile on the other page is not joined, and a second pile appears. Nothing is lost |
+| submenu handler `0x005E36A1`, loop at `0x005E3720` | the slot holding `0x0E` after an add that merged, to equip it | covered by can_stack, which leaves the window on that pile |
+
+`0x004DDA30` takes the owner in `ecx`, zeroes both bags and adds fixed
+starting items, choosing by `[[0xDCBE9C]+0x5C]` (0, 1 or 2). Its callers are
+`0x00405460` and `0x00406430` (reached by jumps from `0x00405060`),
+`0x0059CF60`, `0x0059DF90`, the constructor `0x004DC600`, and `0x0060F8F0`,
+which the room manager calls only when that mode is 2. Which game mode each
+value is, and whether any of these runs in the middle of a playthrough, has
+not been established.
+
+Everything else that takes a bag from an accessor was read and uses one slot,
+by a cursor of the screen (`+0x2B4`, `+0x2B8`, `+0x2BC`), the equipped index
+or the personal item, or passes the bag to one of the routines above.
+
+`0x005E1148` (in `0x005E1020`, the screen that asks whether to take an item
+just found) keeps the played bag in `ebx` across a virtual call that has
+nothing to do with it, and at `0x005E12BD` passes it to the slot-finding
+helper `0x004DAFB0` with the item and count from `+0x390` and `+0x394`. The
+helper asks count_empty, first_empty and can_stack, all three hooked, so the
+question "is there room for this" is answered over the whole store.
+
+Three of the detours above are entered in the test suite rather than only in
+the game: the two counts and the partner's handgun are called through their
+stubs with a stand-in for the rest of the routine, two thousand rounds each,
+checking the arguments, the answer, the stack and, for the handgun, every
+register the routine's caller expects back. None of the three has been seen
+firing in a played session yet.
+
+## The inventory screen's widgets
+
+The screen is laid out by `ui\20_sub\sub` (a `GUI` resource in
+`arc\ui\sub_menu_<lang>.arc`), whose instances have names. The screen's
+setup asks for them by number and keeps the pointers (`push <n>; mov ecx,
+esi; call <get instance>; mov [esi+off], eax` from `0x005E59EA`):
+
+| Offset | Instance | Name in the layout |
+|---|---|---|
+| `+0x408` | 7 | `iS_face_R`, the played character's portrait |
+| `+0x40C` | 4 | `iS_face_L`, the partner's portrait |
+| `+0x410` | 3 | `iS_condition_R`, the played character's condition |
+| `+0x414` | 2 | `iS_condition_L`, the partner's condition |
+| `+0x418` | 5 | `iS_dial` |
+| `+0x430` | 6 | `i_arrow_next` |
+| `+0x434` | `0x1D` | `Null_partner_window` |
+| `+0x438` | `0x1E` | `iF_partner_window` |
+
+Numbers are positions in the layout's instance list, counted from
+`Null_main_menu` as zero. The first four are confirmed by `0x005E7C30`, which
+drives `+0x410` and `+0x408` from the played character (`0x004EC780`) and
+`+0x414` and `+0x40C` from the partner (`0x0096CD30`); the rest follow the
+same count and have not been checked one by one.
+
+On a widget, `0x00880D30(bool)` (`__thiscall`, `ret 4`) shows or hides it:
+bit 0 of `[widget+0x54]`. `0x00880C70(sequence)` plays one of the layout's
+named sequences. `0x005F0030(menu, widget, bool)` is the screen's own wrapper
+for the first; with no partner, `0x005E7C30` uses it to hide
+`Null_partner_window` and the partner's condition (`0x005E7DB9`).
+
+The labels on the screen ("Partner", "Equipped") are textures
+(`sub_text00_<lang>`), not text.

@@ -328,6 +328,326 @@ unsafe fn show_partner_half(menu: usize) {
 
     mark_partner_shown(menu);
     allow_exchange(menu);
+    hide_partner_marks(menu);
+}
+
+// --- Making the box not look like the partner ---
+
+/// The partner's portrait and condition monitor, as widgets of the screen.
+///
+/// The screen's setup (`0x005E59EA` onwards) asks its layout for instances by
+/// number and keeps the pointers: instance 4 at `+0x40C` and 2 at `+0x414`,
+/// which the layout names `iS_face_L` and `iS_condition_L`. `0x005E7C30`
+/// drives those two from the partner character and the other pair, `+0x408`
+/// and `+0x410`, from the one being played.
+///
+/// With the box in the partner's half they said, wrongly, whose items those
+/// were: more than one player, and the author, took the box for the partner.
+const PARTNER_MARKS: [usize; 2] = [0x40C, 0x414];
+
+/// Bit 0 of this word in a widget is "drawn" (`0x00880D30` sets and clears it).
+const WIDGET_FLAGS: usize = 0x54;
+
+/// `void __thiscall(widget, bool)`: shows or hides one widget.
+static SET_VISIBLE: AtomicUsize = AtomicUsize::new(0);
+
+/// One bit per entry of `PARTNER_MARKS` this module hid and has to show again.
+static MARKS_HIDDEN: AtomicUsize = AtomicUsize::new(0);
+/// The menu object those were hidden on. A screen rebuilt since has its own
+/// widgets, as the game made them, and nothing of ours to undo.
+static MARKS_MENU: AtomicUsize = AtomicUsize::new(0);
+
+/// Where a widget's vtable can be: inside the game's image. A pointer left in
+/// the field by something else does not pass, and is not called through.
+const IMAGE: std::ops::Range<usize> = 0x0040_0000..0x0100_0000;
+
+pub fn set_widget_visibility(address: usize) {
+    SET_VISIBLE.store(address, Ordering::Relaxed);
+}
+
+/// The widget kept at `offset` of the menu, if it reads as an object.
+fn widget_at(menu: usize, offset: usize) -> Option<usize> {
+    let widget = crate::debug::memory::read_i32(menu + offset)? as u32 as usize;
+    if widget == 0 || !widget.is_multiple_of(4) {
+        return None;
+    }
+
+    let vtable = crate::debug::memory::read_i32(widget)? as u32 as usize;
+    IMAGE.contains(&vtable).then_some(widget)
+}
+
+/// Hides the partner's portrait and condition while the box is in their half.
+///
+/// # Safety
+/// `menu` must be the live menu object, and this the game's own thread: the
+/// game's routine is called to do the hiding.
+unsafe fn hide_partner_marks(menu: usize) {
+    let set_visible = SET_VISIBLE.load(Ordering::Relaxed);
+    if set_visible == 0 {
+        return;
+    }
+
+    for (bit, offset) in PARTNER_MARKS.iter().enumerate() {
+        let Some(widget) = widget_at(menu, *offset) else { continue };
+        let Some(flags) = crate::debug::memory::read_i32(widget + WIDGET_FLAGS) else { continue };
+
+        if flags & 1 == 0 {
+            continue;
+        }
+
+        crate::game::call::thiscall1(set_visible, widget, 0);
+        MARKS_MENU.store(menu, Ordering::Relaxed);
+        if MARKS_HIDDEN.fetch_or(1 << bit, Ordering::Relaxed) == 0 {
+            log_debug!("Box: partner portrait and condition hidden.");
+        }
+    }
+}
+
+// --- Text of our own: what this half is, and where each window sits ---
+
+/// One line of text and where it goes, in the screen's 1280 by 720.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Spot {
+    x: f32,
+    y: f32,
+    size: u32,
+    colour: u32,
+}
+
+/// The three lines this module writes on the inventory screen.
+const TITLE: usize = 0;
+const BOX_PAGE: usize = 1;
+const BAG_PAGE: usize = 2;
+
+const LINE_NAMES: [&str; 3] = ["title", "boxpage", "bagpage"];
+
+/// The green of the condition monitors, as the text nodes take a colour:
+/// alpha, blue, green, red from the top byte down (`0xFF0000FF` drew red).
+const MONITOR_GREEN: u32 = 0xFF8C_BE5A;
+
+/// Where they go, settled by eye on 2026-12-15. The first two sit in the
+/// monitor that shows the partner's condition, which is empty while the box
+/// has that half; the third in the corner of the middle of the screen, beside
+/// the played character's panel.
+const DEFAULT_SPOTS: [Spot; 3] = [
+    Spot { x: 436.0, y: 104.0, size: 30, colour: 0xFFFF_FFFF },
+    Spot { x: 458.0, y: 146.0, size: 24, colour: MONITOR_GREEN },
+    Spot { x: 712.0, y: 500.0, size: 20, colour: MONITOR_GREEN },
+];
+
+/// Set by the debugging probe: `re0inv_label.txt` beside the game then moves
+/// the lines while the game runs, which is how the spots above were found.
+static LAYOUT_FILE: AtomicBool = AtomicBool::new(false);
+
+pub fn allow_layout_file(allowed: bool) {
+    LAYOUT_FILE.store(allowed, Ordering::Relaxed);
+}
+
+struct Lines {
+    /// The menu object the nodes were added to. A rebuilt screen freed them.
+    menu: usize,
+    nodes: [usize; 3],
+    /// Set when adding them failed, so it is not tried on every frame.
+    failed: bool,
+    said: [String; 3],
+    spots: [Spot; 3],
+    file_seen: Option<std::time::SystemTime>,
+}
+
+static LINES: Mutex<Lines> = Mutex::new(Lines {
+    menu: 0,
+    nodes: [0; 3],
+    failed: false,
+    said: [String::new(), String::new(), String::new()],
+    spots: DEFAULT_SPOTS,
+    file_seen: None,
+});
+
+/// "7-12 / 24": the slots a window shows, out of how many there are.
+fn page_text(position: usize, capacity: usize) -> String {
+    let last = (position + BAG_SIZE).min(capacity);
+    format!("{}-{} / {}", position + 1, last, capacity)
+}
+
+/// What each line should say right now; empty for a line that is not shown.
+fn wanted_lines() -> [String; 3] {
+    let mut lines = [String::new(), String::new(), String::new()];
+
+    if crate::feature::item_box::is_open() {
+        lines[TITLE] = "ITEM BOX".to_string();
+        if let Some((position, capacity, _)) = crate::feature::item_box::state() {
+            lines[BOX_PAGE] = page_text(position, capacity);
+        }
+    }
+
+    // Only when there is something to scroll: with six slots the line would
+    // say what the panel already shows.
+    if let Some(address) = crate::hook::accessor::played_bag_address() {
+        let played = crate::store::registry::positions()
+            .into_iter()
+            .find(|(bag, _, _, _)| *bag == address);
+        if let Some((_, position, capacity, _)) = played {
+            if capacity > BAG_SIZE {
+                lines[BAG_PAGE] = page_text(position, capacity);
+            }
+        }
+    }
+
+    lines
+}
+
+/// Brings the three lines up to date: makes them on a screen that has none,
+/// changes what they say, shows and hides them.
+///
+/// # Safety
+/// `menu` must be the live menu object, and this the game's thread.
+unsafe fn update_lines(menu: usize) {
+    let Ok(mut lines) = LINES.lock() else { return };
+
+    if lines.menu != menu {
+        lines.menu = menu;
+        lines.nodes = [0; 3];
+        lines.failed = false;
+        lines.said = [String::new(), String::new(), String::new()];
+    }
+
+    if lines.failed {
+        return;
+    }
+
+    reload_spots(&mut lines);
+
+    if lines.nodes[TITLE] == 0 {
+        // Under whatever holds the portraits: a node of the screen that is
+        // always drawn, at the origin.
+        let parent = widget_at(menu, PARTNER_MARKS[0]).and_then(crate::hook::label::parent_of);
+        let Some(parent) = parent else { return };
+
+        for line in 0..3 {
+            let spot = lines.spots[line];
+            match crate::hook::label::add_text(parent, " ", spot.x, spot.y, spot.size, spot.colour) {
+                Some(node) => {
+                    crate::hook::label::show(node, false);
+                    lines.nodes[line] = node;
+                }
+                None => {
+                    lines.failed = true;
+                    return;
+                }
+            }
+        }
+    }
+
+    let wanted = wanted_lines();
+
+    for (line, text) in wanted.into_iter().enumerate() {
+        let node = lines.nodes[line];
+        if !crate::hook::label::is_node(node) || text == lines.said[line] {
+            continue;
+        }
+
+        if !text.is_empty() {
+            crate::hook::label::set_text(node, &text);
+        }
+        crate::hook::label::show(node, !text.is_empty());
+        lines.said[line] = text;
+    }
+}
+
+/// Keeps the lines current between draws. Called every time the inventory
+/// asks for a bag, which while it is open is at least once a frame; the
+/// screen is looked at a few times a second.
+///
+/// # Safety
+/// On the game's thread.
+pub unsafe fn tick_lines() {
+    static TICKS: AtomicUsize = AtomicUsize::new(0);
+
+    if !TICKS.fetch_add(1, Ordering::Relaxed).is_multiple_of(8) {
+        return;
+    }
+
+    let _ = std::panic::catch_unwind(|| {
+        let Some(menu) = live_menu() else { return };
+
+        #[cfg(feature = "itembox")]
+        if let Some(phase) = phase() {
+            crate::feature::box_nav::observe_phase(phase);
+        }
+
+        if !is_open() {
+            return;
+        }
+        // Safety: the menu still reads as live, on the game's thread.
+        unsafe { update_lines(menu) };
+    });
+}
+
+/// While the look is being settled: `re0inv_label.txt` beside the game, one
+/// line per text as `name x y size colour`, read again whenever it changes.
+fn reload_spots(lines: &mut Lines) {
+    if !LAYOUT_FILE.load(Ordering::Relaxed) {
+        return;
+    }
+
+    let Some(path) = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("re0inv_label.txt"))) else {
+        return;
+    };
+    let Ok(modified) = std::fs::metadata(&path).and_then(|meta| meta.modified()) else {
+        return;
+    };
+    if lines.file_seen == Some(modified) {
+        return;
+    }
+    lines.file_seen = Some(modified);
+
+    let Ok(text) = std::fs::read_to_string(&path) else { return };
+
+    for row in text.lines() {
+        let parts: Vec<&str> = row.split_whitespace().collect();
+        let [name, x, y, size, colour] = parts[..] else { continue };
+        let Some(line) = LINE_NAMES.iter().position(|known| *known == name) else { continue };
+        let (Ok(x), Ok(y), Ok(size), Ok(colour)) = (x.parse(), y.parse(), size.parse(), u32::from_str_radix(colour, 16)) else {
+            continue;
+        };
+
+        let spot = Spot { x, y, size, colour };
+        lines.spots[line] = spot;
+
+        let node = lines.nodes[line];
+        if crate::hook::label::is_node(node) {
+            // Safety: a node of the live screen, on the game's thread.
+            unsafe { crate::hook::label::place(node, x, y, size, colour) };
+            log_info!("Line {name} moved: {}", crate::hook::label::describe(node));
+        }
+    }
+}
+
+/// Shows again whatever `hide_partner_marks` hid, once the box is gone.
+///
+/// # Safety
+/// As `hide_partner_marks`.
+unsafe fn show_partner_marks(menu: usize) {
+    let hidden = MARKS_HIDDEN.swap(0, Ordering::Relaxed);
+    let set_visible = SET_VISIBLE.load(Ordering::Relaxed);
+    if hidden == 0 || set_visible == 0 {
+        return;
+    }
+
+    // Only on the screen they were hidden on.
+    if MARKS_MENU.swap(0, Ordering::Relaxed) != menu {
+        return;
+    }
+
+    for (bit, offset) in PARTNER_MARKS.iter().enumerate() {
+        if hidden & (1 << bit) == 0 {
+            continue;
+        }
+        if let Some(widget) = widget_at(menu, *offset) {
+            crate::game::call::thiscall1(set_visible, widget, 1);
+        }
+    }
+    log_debug!("Box gone: partner portrait and condition shown again.");
 }
 
 /// Puts the exchange field back to whatever the game had in it.
@@ -377,6 +697,13 @@ fn live_menu() -> Option<usize> {
 /// 782761984, `is_open` said yes, and the next redraw request drew a menu
 /// that no longer existed.
 pub fn forget_menu() {
+    // A rebuilt screen starts with its own widgets, all as the game made them.
+    MARKS_HIDDEN.store(0, Ordering::Relaxed);
+    if let Ok(mut lines) = LINES.lock() {
+        lines.menu = 0;
+        lines.nodes = [0; 3];
+    }
+
     if MENU.swap(0, Ordering::Relaxed) != 0 {
         log_debug!("Menu object forgotten; the next draw records the new one.");
     }
@@ -633,7 +960,13 @@ extern "C" fn observe(menu: usize) {
                 // Safety: this is the object the game is drawing against right
                 // now, so it is alive and these are its own fields.
                 unsafe { show_partner_half(menu) };
+            } else {
+                // Safety: the same object, on the game's thread.
+                unsafe { show_partner_marks(menu) };
             }
+
+            // Safety: as above.
+            unsafe { update_lines(menu) };
         }
 
         let seen = DRAWS.fetch_add(1, Ordering::Relaxed);

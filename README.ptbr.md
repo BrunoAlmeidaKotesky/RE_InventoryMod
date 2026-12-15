@@ -57,13 +57,18 @@ reclamar, nenhum arquivo original é mexido.
 
 **Rolar o inventário.** Com o cursor na última fileira, aperte para baixo
 mais uma vez e o painel rola. Clicar o analógico direito, ou Page Up / Page
-Down no teclado, também rola. No fim ele volta pro começo.
+Down no teclado, também rola. No fim ele volta pro começo. Um contador
+pequeno ao lado do painel, tipo `7-12 / 12`, diz quais slots estão na tela.
 
 **Baú de itens.** Use uma máquina de escrever e aparece uma opção nova na
-mensagem dela. O baú abre onde normalmente fica o inventário do parceiro, e
-você move as coisas com o Exchange, nos dois sentidos. Se estiver do lado de
-uma máquina com o inventário aberto, Home (ou clicar o analógico esquerdo)
-também abre. Ele fecha junto com o inventário.
+mensagem dela. O baú abre à esquerda, onde normalmente fica o inventário do
+parceiro, com o título ITEM BOX e um contador próprio. Para mover algo, deixe
+o cursor no item (ou num slot vazio, para tirar algo do baú) e aperte para a
+esquerda: o cursor entra no baú, e confirmar num slot de lá troca os dois.
+Aperte para a direita na borda direita do baú, ou cancele, para voltar. O
+comando Exchange faz a mesma coisa e continua funcionando. Se estiver do lado
+de uma máquina com o inventário aberto, Home (ou clicar o analógico esquerdo)
+também abre o baú. Ele fecha junto com o inventário.
 
 **Combinar.** A fileira do primeiro item que você escolheu fica na tela
 enquanto o resto rola, então o segundo item pode estar em qualquer página.

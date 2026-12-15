@@ -7,10 +7,14 @@ pub mod accessor;
 pub mod bag;
 pub mod confirm;
 pub mod detour;
+pub mod label;
 pub mod panel;
+pub mod partner_equip;
 pub mod patch;
+pub mod reload;
 pub mod search;
 pub mod stack;
+pub mod tally;
 
 use std::sync::Mutex;
 
@@ -135,6 +139,8 @@ pub unsafe fn install_all(addresses: &Addresses) -> Hooks {
 
     panel::set_continue(addresses.draw_panels_continue);
     panel::set_draw(addresses.draw_panels);
+    panel::set_widget_visibility(addresses.widget_set_visible);
+    label::set_addresses(addresses.gui_text_factory, addresses.gui_text_vtable);
     hooks.detour(
         "Menu::draw_panels",
         addresses.draw_panels,
@@ -188,6 +194,63 @@ pub unsafe fn install_all(addresses: &Addresses) -> Hooks {
         addresses.bag_can_stack,
         stack::can_stack_stub as unsafe extern "C" fn() as usize,
         &CAN_STACK_PROLOGUE,
+    );
+
+    // `push ecx; push ebx; push esi; push edi; mov edi, ecx` - six bytes.
+    const HAS_AMMO_PROLOGUE: [u8; 6] = [0x51, 0x53, 0x56, 0x57, 0x8B, 0xF9];
+
+    reload::set_ammo_table(addresses.ammo_table);
+    reload::set_has_ammo_continue(addresses.bag_has_ammo_continue);
+    hooks.detour(
+        "Bag::has_ammo",
+        addresses.bag_has_ammo,
+        reload::has_ammo_stub as unsafe extern "C" fn() as usize,
+        &HAS_AMMO_PROLOGUE,
+    );
+
+    // `sub esp, 0x2C; push ebx; mov ebx, ecx` - six bytes.
+    const LOAD_AMMO_PROLOGUE: [u8; 6] = [0x83, 0xEC, 0x2C, 0x53, 0x8B, 0xD9];
+
+    reload::set_load_ammo_continue(addresses.bag_load_ammo_continue);
+    hooks.detour(
+        "Bag::load_ammo",
+        addresses.bag_load_ammo,
+        reload::load_ammo_stub as unsafe extern "C" fn() as usize,
+        &LOAD_AMMO_PROLOGUE,
+    );
+
+    // `mov ecx, [0xDCBF44]` - one instruction of six bytes, which the
+    // trampoline redoes from the address table.
+    const COUNT_ITEM_PROLOGUE: [u8; 6] = [0x8B, 0x0D, 0x44, 0xBF, 0xDC, 0x00];
+
+    tally::set_continue(addresses.count_item_continue);
+    tally::set_owner_holder(addresses.bag_owner_holder);
+    hooks.detour(
+        "count_item",
+        addresses.count_item,
+        tally::count_item_stub as unsafe extern "C" fn() as usize,
+        &COUNT_ITEM_PROLOGUE,
+    );
+
+    // `sub esp, 8; push ebx; push esi` - five bytes.
+    const OWNER_COUNT_PROLOGUE: [u8; 5] = [0x83, 0xEC, 0x08, 0x53, 0x56];
+
+    tally::set_owner_count_continue(addresses.owner_count_item_continue);
+    hooks.detour(
+        "owner_count_item",
+        addresses.owner_count_item,
+        tally::owner_count_stub as unsafe extern "C" fn() as usize,
+        &OWNER_COUNT_PROLOGUE,
+    );
+
+    // The same first instruction as `count_item`: `mov ecx, [0xDCBF44]`.
+    partner_equip::set_continue(addresses.partner_equip_handgun_continue);
+    partner_equip::set_owner_holder(addresses.bag_owner_holder);
+    hooks.detour(
+        "partner_equip_handgun",
+        addresses.partner_equip_handgun,
+        partner_equip::equip_stub as unsafe extern "C" fn() as usize,
+        &COUNT_ITEM_PROLOGUE,
     );
 
     // Confirming an item: the saved slot must be a head, never a filler.

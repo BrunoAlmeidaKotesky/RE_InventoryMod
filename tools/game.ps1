@@ -435,6 +435,15 @@ switch ($Action) {
         $screen = Move-OffPrimary $window
         $muted = Set-GameMute $true 20
 
+        # Another mod can put the window back after the move: Fusion Fix's
+        # borderless mode recentres it on the primary once its device is up.
+        # Watched for a few seconds and moved again if it came back.
+        $watchUntil = (Get-Date).AddSeconds(10)
+        while ((Get-Date) -lt $watchUntil) {
+            Start-Sleep -Milliseconds 500
+            if ((Get-WindowScreen $window).Primary) { $screen = Move-OffPrimary $window }
+        }
+
         if (-not $KeepFocus -and $previous -ne [IntPtr]::Zero -and $previous -ne $window) {
             Start-Sleep -Milliseconds 500
             [void][Re0.Native]::Focus($previous)
