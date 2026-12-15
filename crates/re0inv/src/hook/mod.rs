@@ -9,6 +9,7 @@ pub mod confirm;
 pub mod detour;
 pub mod panel;
 pub mod patch;
+pub mod reload;
 pub mod search;
 pub mod stack;
 
@@ -189,6 +190,18 @@ pub unsafe fn install_all(addresses: &Addresses) -> Hooks {
         addresses.bag_can_stack,
         stack::can_stack_stub as unsafe extern "C" fn() as usize,
         &CAN_STACK_PROLOGUE,
+    );
+
+    // `push ecx; push ebx; push esi; push edi; mov edi, ecx` - six bytes.
+    const HAS_AMMO_PROLOGUE: [u8; 6] = [0x51, 0x53, 0x56, 0x57, 0x8B, 0xF9];
+
+    reload::set_ammo_table(addresses.ammo_table);
+    reload::set_has_ammo_continue(addresses.bag_has_ammo_continue);
+    hooks.detour(
+        "Bag::has_ammo",
+        addresses.bag_has_ammo,
+        reload::has_ammo_stub as unsafe extern "C" fn() as usize,
+        &HAS_AMMO_PROLOGUE,
     );
 
     // Confirming an item: the saved slot must be a head, never a filler.

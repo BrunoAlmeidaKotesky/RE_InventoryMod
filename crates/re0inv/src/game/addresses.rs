@@ -63,6 +63,17 @@ pub struct Addresses {
     pub bag_can_stack: usize,
     /// The fourth instruction of that function: `mov edi, ecx`.
     pub bag_can_stack_continue: usize,
+    /// `bool __thiscall(Bag*)` - whether the six slots hold ammunition for the
+    /// equipped weapon. Starts `push ecx; push ebx; push esi; push edi;
+    /// mov edi, ecx`, six bytes. Called from the player's code at
+    /// `0x004EFFA9`, `0x004F75E2`, `0x004F7EAB` and `0x004F8597`.
+    pub bag_has_ammo: usize,
+    /// The instruction after those five.
+    pub bag_has_ammo_continue: usize,
+    /// Table of dwords indexed by item id: zero for an item that takes no
+    /// ammunition, otherwise the ammunition's item id less `0x1F`
+    /// (`mov ebx, [eax*4+0xCC6918]; add ebx, 0x1F` at `0x004DB200`).
+    pub ammo_table: usize,
 
     /// `Bag* __thiscall(owner)` - the played character's bag. Called by the
     /// panel drawing code every frame, which makes it the one that matters.
@@ -242,6 +253,9 @@ const JAN_2025: Addresses = Addresses {
     bag_find_item_continue: 0x004D_B135,
     bag_can_stack: 0x004D_BC70,
     bag_can_stack_continue: 0x004D_BC75,
+    bag_has_ammo: 0x004D_B1D0,
+    bag_has_ammo_continue: 0x004D_B1D6,
+    ammo_table: 0x00CC_6918,
 
     player_bag: 0x004D_C8E0,
     partner_bag: 0x004D_CA00,
