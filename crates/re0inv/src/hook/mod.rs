@@ -7,6 +7,7 @@ pub mod accessor;
 pub mod bag;
 pub mod confirm;
 pub mod detour;
+pub mod label;
 pub mod panel;
 pub mod partner_equip;
 pub mod patch;
@@ -139,6 +140,7 @@ pub unsafe fn install_all(addresses: &Addresses) -> Hooks {
     panel::set_continue(addresses.draw_panels_continue);
     panel::set_draw(addresses.draw_panels);
     panel::set_widget_visibility(addresses.widget_set_visible);
+    label::set_addresses(addresses.gui_text_factory, addresses.gui_text_vtable);
     hooks.detour(
         "Menu::draw_panels",
         addresses.draw_panels,

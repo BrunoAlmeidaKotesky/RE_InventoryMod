@@ -298,6 +298,7 @@ fn on_the_games_thread() {
     // what they were given before acting on it.
     unsafe {
         crate::hook::panel::redraw_if_requested();
+        crate::hook::panel::tick_lines();
         crate::feature::save_anywhere::run_if_requested();
     }
 }
@@ -458,6 +459,16 @@ pub fn view_of_character(character_id: i32) -> Option<*mut crate::game::inventor
     // Safety: the same owner and offset the by-id accessor would be asked for.
     let view = unsafe { registry::view_for(owner, offset) };
     (!view.is_null()).then_some(view)
+}
+
+/// Where the played character's own bag is in the game's memory, which is
+/// how the registry tells one store from another.
+pub fn played_bag_address() -> Option<usize> {
+    let addresses = addresses()?;
+    let offset = played_offset()?;
+
+    let owner = crate::debug::memory::read_i32(addresses.bag_owner_holder)? as u32 as usize;
+    (owner != 0).then_some(owner + offset)
 }
 
 /// The view the game is handed for the partner's bag, or `None` when there

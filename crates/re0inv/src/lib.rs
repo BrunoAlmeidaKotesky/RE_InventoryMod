@@ -196,6 +196,16 @@ fn startup() {
         hook::accessor::set_partner_unseen(true);
     }
 
+    #[cfg(feature = "itembox")]
+    if config.debug.probe {
+        feature::item_box::allow_anywhere(true);
+    }
+
+    #[cfg(any(feature = "expanded", feature = "itembox", feature = "saveanywhere"))]
+    if config.debug.probe {
+        hook::panel::allow_layout_file(true);
+    }
+
     log_info!("Initialization complete.");
 
     // Takes over this thread; nothing runs after it. It always runs, because

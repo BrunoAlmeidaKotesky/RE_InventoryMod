@@ -107,12 +107,23 @@ pub fn open_from_key() -> bool {
         return true;
     }
 
-    if !within_reach() {
+    if !ANYWHERE.load(Ordering::Relaxed) && !within_reach() {
         log_info!("The item box is only reachable at a typewriter.");
         return false;
     }
 
     open("Partner panel now showing the item box.")
+}
+
+/// Set by the debugging probe: the key then opens the box wherever the
+/// inventory is open, so a test does not have to walk to a typewriter.
+static ANYWHERE: AtomicBool = AtomicBool::new(false);
+
+pub fn allow_anywhere(allowed: bool) {
+    ANYWHERE.store(allowed, Ordering::Relaxed);
+    if allowed {
+        log_info!("Debug: the box key opens the box anywhere, not only at a typewriter.");
+    }
 }
 
 /// Shows the box because the player chose it on the typewriter prompt.

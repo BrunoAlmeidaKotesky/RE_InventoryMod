@@ -46,3 +46,25 @@ pub unsafe extern "C" fn thiscall1(function: usize, this: usize, argument: usize
         "ret",
     )
 }
+
+/// Calls a `__thiscall` method that takes three stack arguments.
+///
+/// As `thiscall1`: the method removes its own arguments on return.
+///
+/// # Safety
+/// `function` must be the entry point of a `__thiscall` method taking exactly
+/// three four-byte stack arguments, and `this` must be the object it expects.
+#[unsafe(naked)]
+pub unsafe extern "C" fn thiscall3(function: usize, this: usize, first: usize, second: usize, third: usize) -> usize {
+    core::arch::naked_asm!(
+        "mov eax, [esp + 4]",
+        "mov ecx, [esp + 8]",
+        // Pushed last to first. Each push moves the rest four bytes further
+        // away, so the same offset reads the third, the second, the first.
+        "push dword ptr [esp + 20]",
+        "push dword ptr [esp + 20]",
+        "push dword ptr [esp + 20]",
+        "call eax",
+        "ret",
+    )
+}

@@ -128,6 +128,11 @@ pub struct Addresses {
     /// mov cl, [esp+8]`. The inventory screen calls it at `0x005E783B` and
     /// around, on the widgets it keeps from `+0x408` to `+0x458`.
     pub widget_set_visible: usize,
+    /// `void* __cdecl()` - makes a `cGUIObjText`: `0x180` bytes from the GUI
+    /// allocator, then the constructor `0x008964D0`.
+    pub gui_text_factory: usize,
+    /// The vtable that constructor sets. Slot 23 is "set the text".
+    pub gui_text_vtable: usize,
 
     // --- Door transition, all inside sDoorLoad::update at 0x00552300 ---
 
@@ -301,6 +306,8 @@ const JAN_2025: Addresses = Addresses {
     draw_panels: 0x005E_7240,
     draw_panels_continue: 0x005E_7246,
     widget_set_visible: 0x0088_0D30,
+    gui_text_factory: 0x0089_AA70,
+    gui_text_vtable: 0x00D2_6678,
 
     door_duration: 0x0055_2A13,
     door_duration_tail: 0x0055_2A21,
