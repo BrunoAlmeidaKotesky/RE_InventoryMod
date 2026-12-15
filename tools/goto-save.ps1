@@ -10,8 +10,11 @@
 #   list of slots             DOWN x (Slot-1), ENTER
 #   "Continue / Restart"      ENTER   (then the room loads)
 #
-# The keys go to whatever has the focus, so game.ps1 brings the game forward
-# for each batch and hands the focus back. Do not type while this runs.
+# ONLY WHEN NOBODY IS USING THE COMPUTER. The keys go to whatever has the
+# focus, so game.ps1 brings the game forward for each batch: anything typed
+# meanwhile lands in the game, and the person at the keyboard loses theirs for
+# a minute. With someone there, start the game (game.ps1 start) and ask them
+# to navigate; `shot` and the log need no focus.
 #
 # The waits are generous on purpose. A step that arrives early is lost, and
 # the title screen falls into its demo reel if left alone for long; when in
