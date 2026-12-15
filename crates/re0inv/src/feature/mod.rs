@@ -10,6 +10,8 @@
 //! stub of its public surface — `is_open` answering no, `enable` explaining
 //! itself — so the rest of the code neither knows nor cares which build it is.
 
+#[cfg(feature = "itembox")]
+pub mod box_nav;
 #[cfg(feature = "doors")]
 pub mod doors;
 #[cfg(feature = "itembox")]

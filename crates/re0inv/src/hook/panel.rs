@@ -569,6 +569,12 @@ pub unsafe fn tick_lines() {
 
     let _ = std::panic::catch_unwind(|| {
         let Some(menu) = live_menu() else { return };
+
+        #[cfg(feature = "itembox")]
+        if let Some(phase) = phase() {
+            crate::feature::box_nav::observe_phase(phase);
+        }
+
         if !is_open() {
             return;
         }

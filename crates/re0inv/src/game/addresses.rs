@@ -215,6 +215,24 @@ pub struct Addresses {
     /// The first instruction past the whole check, where both item ids are
     /// still in `ebx` and `esi` and nothing is pending on the stack.
     pub exchange_partner_skip: usize,
+    /// `test ebx, 0x80080`, six bytes: "left" in the browsing handler. What
+    /// follows either wraps inside the six (`0x005E2185`, when the screen's
+    /// mode is 3) or steps from the left column onto the personal item
+    /// (`0x005E2224`).
+    pub menu_browse_left: usize,
+    /// The exchange command's handler, reached through the submenu's table at
+    /// `0x005E57D8` (entry 5): checks `+0x28B`, shows the partner half, zeroes
+    /// `+0x2BC` and sets phase 7.
+    pub menu_enter_exchange: usize,
+    /// `mov dword ptr [edi+0x294], 6`, ten bytes: back to the submenu, from
+    /// the partner half (`0x005E3BA2`, `0x005E3BB3`) and from choosing a
+    /// second item (`0x005E4BE8`, `0x005E4BF9`).
+    pub menu_exchange_cancel: usize,
+    /// `void __thiscall(menu)` - called by the game before it sets phase 2
+    /// after an exchange (`0x005E4440`) and when a submenu is cancelled.
+    pub menu_leave_exchange: usize,
+    /// `test ebx, 0x20020`, six bytes: "right" in the partner half's handler.
+    pub menu_exchange_right: usize,
 
     // --- Saving and loading ---
 
@@ -345,6 +363,11 @@ const JAN_2025: Addresses = Addresses {
     exchange_partner_check: 0x005E_40E3,
     exchange_partner_room: 0x0052_6490,
     exchange_partner_skip: 0x005E_41AD,
+    menu_browse_left: 0x005E_2158,
+    menu_enter_exchange: 0x005E_3A48,
+    menu_exchange_cancel: 0x005E_50F7,
+    menu_leave_exchange: 0x005D_C270,
+    menu_exchange_right: 0x005E_3E1A,
 
     save_slot: 0x0061_36D9,
     load_slot: 0x0061_27E1,
