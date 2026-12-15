@@ -13,6 +13,17 @@
 //! object: a running total the game shows. With more than six slots, piles on
 //! the other page were left out of it.
 //!
+//! `0x004DD6A0` is the same count as a method of the object the bags live in:
+//! `int __thiscall(owner, character_id, item_id)`, `ret 8`. It does not ask
+//! an accessor; it takes `owner+0x20` or `owner+0x60` itself, which this mod
+//! keeps showing the six in view. `0x004DD860` adds its answers for
+//! character 5 with item `0x5A` and character 2 with item `0x5B`, and
+//! `0x00403936` compares that sum with 100.
+//!
+//! Items `0x5A` and `0x5B` are the blue and green leech charms of the Leech
+//! Hunter mode, a hundred of them in all, in piles of ten: both counts are
+//! that mode's tally, and a hundred is having found every one.
+//!
 //! The hook lets the game count what it can see, and adds what it cannot.
 //! The game's own early zero is respected: the same word is read, and nothing
 //! is added when the game would not have counted at all.
@@ -31,6 +42,11 @@ static CONTINUE: AtomicUsize = AtomicUsize::new(0);
 /// The global the displaced instruction reads, `mov ecx, [0xDCBF44]`.
 static OWNER_HOLDER: AtomicUsize = AtomicUsize::new(0);
 static ADDED: AtomicUsize = AtomicUsize::new(0);
+static OWNER_COUNT_CONTINUE: AtomicUsize = AtomicUsize::new(0);
+
+pub fn set_owner_count_continue(address: usize) {
+    OWNER_COUNT_CONTINUE.store(address, Ordering::Relaxed);
+}
 
 pub fn set_continue(address: usize) {
     CONTINUE.store(address, Ordering::Relaxed);
@@ -87,18 +103,75 @@ extern "C" fn count_item(character_id: i32, item_id: u32) -> i32 {
     // Safety: the arguments are the game's own, passed straight through.
     let seen = unsafe { original(character_id, item_id) };
 
+    // While the box is on screen the by-id accessor answers with the box for
+    // whoever is not being played, so what the game just counted may not be
+    // this character's bag at all. Its answer stands.
+    if crate::feature::item_box::is_open() {
+        return seen;
+    }
+
+    let view = crate::hook::accessor::view_of_character(character_id);
+    with_the_unseen(seen, view, character_id, item_id)
+}
+
+/// Entry stub for the count that is a method of the bags' owner.
+///
+/// # Safety
+/// Reached only through the detour over the original: `ecx` holds the owner,
+/// two stack arguments which the callee removes, the sum expected in `eax`.
+#[unsafe(naked)]
+pub unsafe extern "C" fn owner_count_stub() {
+    core::arch::naked_asm!(
+        "push dword ptr [esp + 8]",
+        "push dword ptr [esp + 8]",
+        "push ecx",
+        "call {handler}",
+        "add esp, 12",
+        "ret 8",
+        handler = sym owner_count,
+    )
+}
+
+/// Calls that original, which the detour has jumped over the front of.
+///
+/// # Safety
+/// `OWNER_COUNT_CONTINUE` must hold the address of the instruction after the
+/// three displaced here.
+#[unsafe(naked)]
+unsafe extern "C" fn original_owner_count(_owner: usize, _character_id: i32, _item_id: u32) -> i32 {
+    core::arch::naked_asm!(
+        "mov ecx, [esp + 4]",
+        "push dword ptr [esp + 12]",
+        "push dword ptr [esp + 12]",
+        // The original ends in `ret 8`, removing the two just pushed.
+        "call 2f",
+        "ret",
+        // The three instructions the detour overwrote.
+        "2:",
+        "sub esp, 8",
+        "push ebx",
+        "push esi",
+        "jmp dword ptr [{continue_at}]",
+        continue_at = sym OWNER_COUNT_CONTINUE,
+    )
+}
+
+extern "C" fn owner_count(owner: usize, character_id: i32, item_id: u32) -> i32 {
+    // Safety: the arguments are the game's own, passed straight through.
+    let seen = unsafe { original_owner_count(owner, character_id, item_id) };
+
+    // This one reads the owner's memory itself, never the box.
+    let view = crate::hook::accessor::view_of_character_in(owner, character_id);
+    with_the_unseen(seen, view, character_id, item_id)
+}
+
+/// The game's count, plus what the store holds outside the six it counted.
+fn with_the_unseen(seen: i32, view: Option<*mut Bag>, character_id: i32, item_id: u32) -> i32 {
     let result = std::panic::catch_unwind(|| {
-        // The original reads the id as a word.
+        // The originals read the id as a word.
         let item_id = (item_id & 0xFFFF) as i32;
 
-        // While the box is on screen the by-id accessor answers with the
-        // box for whoever is not being played, so what the game just counted
-        // may not be this character's bag at all. Its answer stands.
-        if crate::feature::item_box::is_open() {
-            return seen;
-        }
-
-        let Some(view) = crate::hook::accessor::view_of_character(character_id) else {
+        let Some(view) = view else {
             return seen;
         };
 

@@ -232,6 +232,17 @@ pub unsafe fn install_all(addresses: &Addresses) -> Hooks {
         &COUNT_ITEM_PROLOGUE,
     );
 
+    // `sub esp, 8; push ebx; push esi` - five bytes.
+    const OWNER_COUNT_PROLOGUE: [u8; 5] = [0x83, 0xEC, 0x08, 0x53, 0x56];
+
+    tally::set_owner_count_continue(addresses.owner_count_item_continue);
+    hooks.detour(
+        "owner_count_item",
+        addresses.owner_count_item,
+        tally::owner_count_stub as unsafe extern "C" fn() as usize,
+        &OWNER_COUNT_PROLOGUE,
+    );
+
     // The same first instruction as `count_item`: `mov ecx, [0xDCBF44]`.
     partner_equip::set_continue(addresses.partner_equip_handgun_continue);
     partner_equip::set_owner_holder(addresses.bag_owner_holder);

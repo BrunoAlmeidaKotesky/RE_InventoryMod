@@ -449,9 +449,14 @@ fn played_id() -> Option<i32> {
 /// the by-id accessor (`mov ecx, [0xDCBF44]` at `0x005AF2C0`).
 pub fn view_of_character(character_id: i32) -> Option<*mut crate::game::inventory::Bag> {
     let addresses = addresses()?;
+    let owner = crate::debug::memory::read_i32(addresses.bag_owner_holder)? as u32 as usize;
+    view_of_character_in(owner, character_id)
+}
+
+/// The same, for a routine that was handed the owner itself.
+pub fn view_of_character_in(owner: usize, character_id: i32) -> Option<*mut crate::game::inventory::Bag> {
     let offset = offset_for_id(character_id)?;
 
-    let owner = crate::debug::memory::read_i32(addresses.bag_owner_holder)? as u32 as usize;
     if owner == 0 || !owner.is_multiple_of(4) {
         return None;
     }
