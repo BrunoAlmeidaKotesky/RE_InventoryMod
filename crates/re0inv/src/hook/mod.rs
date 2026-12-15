@@ -12,6 +12,7 @@ pub mod patch;
 pub mod reload;
 pub mod search;
 pub mod stack;
+pub mod tally;
 
 use std::sync::Mutex;
 
@@ -213,6 +214,19 @@ pub unsafe fn install_all(addresses: &Addresses) -> Hooks {
         addresses.bag_load_ammo,
         reload::load_ammo_stub as unsafe extern "C" fn() as usize,
         &LOAD_AMMO_PROLOGUE,
+    );
+
+    // `mov ecx, [0xDCBF44]` - one instruction of six bytes, which the
+    // trampoline redoes from the address table.
+    const COUNT_ITEM_PROLOGUE: [u8; 6] = [0x8B, 0x0D, 0x44, 0xBF, 0xDC, 0x00];
+
+    tally::set_continue(addresses.count_item_continue);
+    tally::set_owner_holder(addresses.bag_owner_holder);
+    hooks.detour(
+        "count_item",
+        addresses.count_item,
+        tally::count_item_stub as unsafe extern "C" fn() as usize,
+        &COUNT_ITEM_PROLOGUE,
     );
 
     // Confirming an item: the saved slot must be a head, never a filler.

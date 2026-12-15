@@ -441,6 +441,59 @@ fn played_id() -> Option<i32> {
     Some(unsafe { thiscall0(addresses.character_id, character) } as i32)
 }
 
+/// The view the game is handed for this character's bag, for hooks that are
+/// given a character id where the accessors are given the owner.
+///
+/// The owner is read from the global the game itself reads before calling
+/// the by-id accessor (`mov ecx, [0xDCBF44]` at `0x005AF2C0`).
+pub fn view_of_character(character_id: i32) -> Option<*mut crate::game::inventory::Bag> {
+    let addresses = addresses()?;
+    let offset = offset_for_id(character_id)?;
+
+    let owner = crate::debug::memory::read_i32(addresses.bag_owner_holder)? as u32 as usize;
+    if owner == 0 || !owner.is_multiple_of(4) {
+        return None;
+    }
+
+    // Safety: the same owner and offset the by-id accessor would be asked for.
+    let view = unsafe { registry::view_for(owner, offset) };
+    (!view.is_null()).then_some(view)
+}
+
+/// Whether the game would count this character's items at all.
+///
+/// `0x005AF2C0` answers zero when the word at `+0x1030` of the character is
+/// not positive (`0x00522DF0` is `mov eax, [ecx+0x1030]`): the played
+/// character when the id is theirs, the partner otherwise. `None` when that
+/// character cannot be reached.
+///
+/// Calls into the game, so only from the game's own thread.
+pub fn character_counts(character_id: i32) -> Option<bool> {
+    const OFFSET_COUNTED_WHILE_POSITIVE: usize = 0x1030;
+
+    let addresses = addresses()?;
+
+    // Safety: the global is written by the game and read the same way here as
+    // in the routine being mirrored.
+    let holder = unsafe { (addresses.character_holder as *const usize).read_volatile() };
+    if holder == 0 {
+        return None;
+    }
+
+    let getter = if played_id()? == character_id {
+        addresses.played_character
+    } else {
+        addresses.partner_character
+    };
+
+    let character = unsafe { thiscall0(getter, holder) };
+    if character == 0 {
+        return None;
+    }
+
+    crate::debug::memory::read_i32(character + OFFSET_COUNTED_WHILE_POSITIVE).map(|value| value > 0)
+}
+
 /// The bag offset of the character being played, for code that has to know
 /// which of the two stores the screen's own selection is over.
 pub fn played_offset() -> Option<usize> {

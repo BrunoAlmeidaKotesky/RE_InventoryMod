@@ -78,6 +78,17 @@ pub struct Addresses {
     pub bag_load_ammo: usize,
     /// The instruction after those three.
     pub bag_load_ammo_continue: usize,
+    /// `int __stdcall(character_id, item_id)` - the total count of an item in
+    /// a character's six slots, or zero outright when the character's word at
+    /// `+0x1030` is not positive. Starts `mov ecx, [0xDCBF44]`, six bytes.
+    /// Called at `0x005AF9E4` (character 2, item `0x5B`) and `0x005AF9F5`
+    /// (character 5, item `0x5A`).
+    pub count_item: usize,
+    /// The instruction after that one.
+    pub count_item_continue: usize,
+    /// Global holding the object the two bags live in, at `+0x20` and `+0x60`:
+    /// what the game loads into `ecx` before calling the by-id accessor.
+    pub bag_owner_holder: usize,
     /// Table of dwords indexed by item id: zero for an item that takes no
     /// ammunition, otherwise the ammunition's item id less `0x1F`
     /// (`mov ebx, [eax*4+0xCC6918]; add ebx, 0x1F` at `0x004DB200`).
@@ -265,6 +276,9 @@ const JAN_2025: Addresses = Addresses {
     bag_has_ammo_continue: 0x004D_B1D6,
     bag_load_ammo: 0x004D_B6B0,
     bag_load_ammo_continue: 0x004D_B6B6,
+    count_item: 0x005A_F2C0,
+    count_item_continue: 0x005A_F2C6,
+    bag_owner_holder: 0x00DC_BF44,
     ammo_table: 0x00CC_6918,
 
     player_bag: 0x004D_C8E0,
