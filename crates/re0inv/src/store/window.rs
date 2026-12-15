@@ -305,6 +305,12 @@ impl Window {
             .and_then(|slot| self.store_index(slot));
     }
 
+    /// Forgets what is equipped, for when the game is about to equip
+    /// something else and must not be pulled back to the old weapon first.
+    pub fn unequip(&mut self) {
+        self.equipped = None;
+    }
+
     /// Brings the equipped item back into view if the window left it.
     ///
     /// Returns whether the window moved. The game reads the equipped index

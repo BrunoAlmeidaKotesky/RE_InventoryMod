@@ -353,6 +353,13 @@ static SET_VISIBLE: AtomicUsize = AtomicUsize::new(0);
 
 /// One bit per entry of `PARTNER_MARKS` this module hid and has to show again.
 static MARKS_HIDDEN: AtomicUsize = AtomicUsize::new(0);
+/// The menu object those were hidden on. A screen rebuilt since has its own
+/// widgets, as the game made them, and nothing of ours to undo.
+static MARKS_MENU: AtomicUsize = AtomicUsize::new(0);
+
+/// Where a widget's vtable can be: inside the game's image. A pointer left in
+/// the field by something else does not pass, and is not called through.
+const IMAGE: std::ops::Range<usize> = 0x0040_0000..0x0100_0000;
 
 pub fn set_widget_visibility(address: usize) {
     SET_VISIBLE.store(address, Ordering::Relaxed);
@@ -361,7 +368,12 @@ pub fn set_widget_visibility(address: usize) {
 /// The widget kept at `offset` of the menu, if it reads as an object.
 fn widget_at(menu: usize, offset: usize) -> Option<usize> {
     let widget = crate::debug::memory::read_i32(menu + offset)? as u32 as usize;
-    (widget != 0 && widget.is_multiple_of(4)).then_some(widget)
+    if widget == 0 || !widget.is_multiple_of(4) {
+        return None;
+    }
+
+    let vtable = crate::debug::memory::read_i32(widget)? as u32 as usize;
+    IMAGE.contains(&vtable).then_some(widget)
 }
 
 /// Hides the partner's portrait and condition while the box is in their half.
@@ -384,6 +396,7 @@ unsafe fn hide_partner_marks(menu: usize) {
         }
 
         crate::game::call::thiscall1(set_visible, widget, 0);
+        MARKS_MENU.store(menu, Ordering::Relaxed);
         if MARKS_HIDDEN.fetch_or(1 << bit, Ordering::Relaxed) == 0 {
             log_debug!("Box: partner portrait and condition hidden.");
         }
@@ -398,6 +411,11 @@ unsafe fn show_partner_marks(menu: usize) {
     let hidden = MARKS_HIDDEN.swap(0, Ordering::Relaxed);
     let set_visible = SET_VISIBLE.load(Ordering::Relaxed);
     if hidden == 0 || set_visible == 0 {
+        return;
+    }
+
+    // Only on the screen they were hidden on.
+    if MARKS_MENU.swap(0, Ordering::Relaxed) != menu {
         return;
     }
 

@@ -15,6 +15,13 @@
 //! moved onto the handgun the routine would have chosen, three before four,
 //! and the routine then finds it among its six. The window is left there,
 //! which is where it would rest anyway once the weapon is equipped.
+//!
+//! What the partner had equipped is forgotten first. Every accessor call
+//! brings a window back onto its equipped item, and the routine's first act
+//! is to call one: with the old weapon still on record the window would be
+//! back on it before the walk began. The routine equips the handgun itself a
+//! few instructions later, and it is only helped here when a handgun is
+//! there for it to find.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -97,6 +104,7 @@ fn bring_handgun(view: *const Bag) -> Option<i32> {
             return None;
         }
 
+        window.unequip();
         window.reveal(index);
         Some(id)
     })
@@ -134,6 +142,26 @@ mod tests {
 
         assert_eq!(bring_handgun(view), Some(4));
         assert!(shown(view).contains(&4));
+    }
+
+    /// The routine's own first call is an accessor, and an accessor brings
+    /// the window back onto whatever is on record as equipped.
+    #[test]
+    fn the_window_stays_on_the_handgun_when_the_game_asks_for_the_bag_again() {
+        let _turn = serial();
+        let owner = fresh_owner();
+        game_writes(owner, SECOND, &[0x30, 0x31, 0x32, 0x33, 0x34, 0x35]);
+        let view = view_of(owner, SECOND);
+        unsafe { (*view).equipped_index = 0 };
+        registry::with_view(view, |window| {
+            window.store_mut().set(10, Item { id: 3, count: 1 });
+        });
+
+        assert_eq!(bring_handgun(view), Some(3));
+
+        // What 0x004DCA00 does at the top of the routine.
+        let again = view_of(owner, SECOND);
+        assert!(shown(again).contains(&3));
     }
 
     #[test]

@@ -439,7 +439,7 @@ def cmd_side_set(args):
             fail('the record has no %s bag' % args.bag)
         items = bag['items']
         visible = range(bag['position'], bag['position'] + BAG_SLOTS)
-        if args.index in visible:
+        if args.index in visible and not args.with_save:
             fail('index %d is one of the six the game itself saved; change that in the save with `set`, '
                  'or the record will no longer match and the mod will ignore it' % args.index)
 
@@ -577,6 +577,8 @@ def main():
     p.add_argument('--index', type=int, required=True)
     p.add_argument('--id', type=int, default=0)
     p.add_argument('--count', type=int, default=0)
+    p.add_argument('--with-save', action='store_true',
+                   help='allow one of the six the game saved: the same change is being made in the save with `set`')
     p.add_argument('--out', required=True)
     p.set_defaults(run=cmd_side_set)
 

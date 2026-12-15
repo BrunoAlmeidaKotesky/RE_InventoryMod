@@ -91,6 +91,13 @@ extern "C" fn count_item(character_id: i32, item_id: u32) -> i32 {
         // The original reads the id as a word.
         let item_id = (item_id & 0xFFFF) as i32;
 
+        // While the box is on screen the by-id accessor answers with the
+        // box for whoever is not being played, so what the game just counted
+        // may not be this character's bag at all. Its answer stands.
+        if crate::feature::item_box::is_open() {
+            return seen;
+        }
+
         let Some(view) = crate::hook::accessor::view_of_character(character_id) else {
             return seen;
         };
