@@ -1,29 +1,22 @@
-//! Turning the player's own navigation into a scroll.
+//! The keys of the mod's own, and what a scroll does.
 //!
 //! The panel shows six slots and the store holds more. The wanted behaviour is
 //! the obvious one: with the selection on the bottom row, pressing down brings
-//! the next rows into view instead of doing nothing.
+//! the next row into view instead of doing nothing. That press is the game's
+//! to take, and it hands it over when it finds no row below (`hook/edge.rs`).
+//! What is read here, from a thread of the mod's, is what the game has no use
+//! for: Page Up and Page Down, Home, the two stick clicks, and the save key.
 //!
 //! Only downwards. Pressing up on the top row already moves to the tabs above
 //! the panel, and taking that over would break something the player uses. The
 //! list wraps instead, so everything is reachable by carrying on down.
-//!
-//! The game's own cursor code refuses the move at the edge, and several
-//! attempts at intercepting that refusal hooked instructions it never reaches.
-//! So the selection is read out of the menu object instead, and the direction is
-//! read from the keyboard and the controller here. That works with either, and
-//! needs nothing understood about how the menu dispatches input.
-//!
-//! What it does not do is follow the player's own key bindings. Rebinding the
-//! menu keys would leave scrolling on the defaults, which is the reason to move
-//! this into the game's input handling eventually.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::core::gamepad::{
-    Controller, Sticks, BUTTON_DPAD_DOWN, BUTTON_LEFT_THUMB, BUTTON_RIGHT_THUMB,
+    Controller, Sticks, BUTTON_LEFT_THUMB, BUTTON_RIGHT_THUMB,
 };
 use crate::core::logging::{log_debug, log_info};
 use crate::debug::probe;
@@ -34,9 +27,6 @@ use crate::win32::{
     GetAsyncKeyState, GetCurrentProcessId, GetForegroundWindow, GetWindowThreadProcessId,
     KEY_PRESSED,
 };
-
-const VK_DOWN: i32 = 0x28;
-const VK_S: i32 = 0x53;
 
 /// Shows the item box in place of the partner's bag.
 const VK_HOME: i32 = 0x24;
@@ -65,10 +55,6 @@ const COMMAND_KEYS: [i32; 10] = [
     VK_F12,
 ];
 
-/// How far the stick must be pushed to count as a direction. Well past the
-/// resting wobble, so a controller sitting on a desk scrolls nothing.
-const STICK_THRESHOLD: i16 = 16_000;
-
 const POLL_INTERVAL: Duration = Duration::from_millis(40);
 
 /// One row of two slots per press.
@@ -89,7 +75,6 @@ pub fn run(ini: PathBuf, debug_keys: bool) {
     let controller = Controller::load();
 
     let mut command_was_down = [false; COMMAND_KEYS.len()];
-    let mut down_was_down = false;
     let mut was_focused = false;
     let mut sticks = Sticks::default();
     let mut save_was_down = false;
@@ -101,7 +86,6 @@ pub fn run(ini: PathBuf, debug_keys: bool) {
     // The bag offset whose row is being held, while one is.
     let mut held_row: Option<usize> = None;
     let mut last_fields: Option<panel::Snapshot> = None;
-    let mut last_active: Option<(Target, i32)> = None;
 
     loop {
         crate::debug::hang::beat();
@@ -189,23 +173,15 @@ pub fn run(ini: PathBuf, debug_keys: bool) {
         }
         ROW_HELD.store(held_row.is_some(), Ordering::Relaxed);
 
-        let before = std::mem::replace(&mut last_active, active_selection());
-
-        let down = holding_down(&controller, &mut pad_seen);
-
-        if down && !down_was_down && !returning {
-            try_edge_scroll(before);
+        // Said once, to tell a controller that is connected and silent from one
+        // that is not being read.
+        let buttons = controller.as_ref().map_or(0, |pad| pad.buttons());
+        if buttons != 0 && !pad_seen {
+            pad_seen = true;
+            log_info!("Controller reporting: buttons 0x{buttons:04X}.");
         }
 
-        down_was_down = down;
-
-        let buttons = controller.as_ref().map_or(0, |pad| pad.buttons());
-
         // Clicking the right stick scrolls outright, wherever the selection is.
-        // Reading the cursor to know when the player is pressing against the
-        // bottom row is the nicer behaviour and it is kept, but it depends on
-        // the cursor field and on our own reading of the pad. This does not.
-        //
         // Clicking the left stick shows the box, the same as Home does. Both
         // together ask for a save, when saving anywhere is on; a click then
         // waits a moment to see whether it is half of that.
@@ -269,13 +245,11 @@ enum Target {
 /// The partner's real bag is left alone even in its own phase: the saved
 /// slot belongs to the played half, and the bags only scroll together.
 ///
-/// Read here and acted on a moment later, on a different thread from the one
-/// that changes the phase. The game could confirm an item in between, which
-/// would take the phase past two with the scroll still to come. The window
-/// for that is one poll, forty milliseconds, and needs the player to press
-/// confirm and down at the same instant; closing it means sliding the window
-/// from the game's own thread instead, which is a larger change than the
-/// exposure warrants today.
+/// For a press of down this is asked on the game's own thread, in the middle
+/// of the step that took the press. For Page Down and the stick click it is
+/// asked on the mod's, and the game could confirm an item between the answer
+/// and the scroll: a few instructions, and only for a player pressing both at
+/// the same instant.
 fn scroll_target() -> Option<Target> {
     match live_selection()? {
         // Choosing the second item of a Combine: allowed once the first
@@ -306,13 +280,6 @@ fn live_selection() -> Option<(Target, Selection)> {
 
 /// Whether a row of the played bag is currently held still.
 static ROW_HELD: AtomicBool = AtomicBool::new(false);
-
-/// What a scroll would move right now, and the slot its selection is on.
-fn active_selection() -> Option<(Target, i32)> {
-    let target = scroll_target()?;
-    let (_, selection) = live_selection()?;
-    Some((target, selection.slot()?))
-}
 
 /// Holds the first item's row; returns the bag offset it was held in.
 fn hold_first_item() -> Option<usize> {
@@ -381,79 +348,6 @@ fn rewind(target: Target) -> bool {
         Target::Box => crate::feature::item_box::scroll(i32::MIN / 2),
         Target::Partner(offset) => registry::scroll_offset(offset, i32::MIN / 2),
     }
-}
-
-/// Whether a press of "down" is against the bottom row of `target`, and not
-/// the press that brings the selection there.
-///
-/// `before` is the selection as of the look before this one. Where it is now
-/// will not do: the game moves its cursor in the frame of the press, the key
-/// is seen here up to a poll later, and the press that arrived at the bottom
-/// row scrolled as well. The row that slid by was one the player never saw
-/// under the selection.
-fn against_the_bottom(before: Option<(Target, i32)>, target: Target) -> bool {
-    let bottom_row = BAG_SIZE as i32 - panel::COLUMNS;
-    before.is_some_and(|(was_in, cursor)| was_in == target && cursor >= bottom_row)
-}
-
-/// Scrolls when the selection is pressed against the bottom row.
-///
-/// Which half the selection is in decides which cursor counts: in the
-/// partner's half the game keeps a separate one, and the played half's
-/// freezes at its last value; reading the frozen one here is what once made
-/// pressing down in the box shuffle the bags instead. `active_selection`
-/// answers for the right one.
-///
-/// Only downwards. Pressing up on the top row already does something in this
-/// game — it moves to the tabs above the panel — and a binding that fights an
-/// existing one is worse than none. Reaching earlier slots is done by carrying
-/// on down, which wraps around at the end.
-fn try_edge_scroll(before: Option<(Target, i32)>) {
-    let Some(target) = scroll_target() else { return };
-
-    if !against_the_bottom(before, target) {
-        return;
-    }
-
-    if !scroll_by(target, SCROLL_STEP) {
-        // Already at the end of the store, so start over from the top.
-        if !rewind(target) {
-            return;
-        }
-
-        log_info!("Wrapped back to the first slot.");
-    }
-
-    // The selection stays where it is — the bottom row — and the next items
-    // arrive under it. Following the old item upward was tried first, and it
-    // reads exactly backwards: the player pressed down to reach the new items,
-    // not to keep holding the old one.
-    after_scroll();
-}
-
-/// Whether "down" is being asked for, by keyboard or controller.
-///
-/// `pad_seen` records the first time a controller reports anything at all, so
-/// a controller that is connected but silent can be told apart from one that is
-/// not being read correctly.
-fn holding_down(controller: &Option<Controller>, pad_seen: &mut bool) -> bool {
-    if pressed(VK_DOWN) || pressed(VK_S) {
-        return true;
-    }
-
-    let Some(pad) = controller.as_ref() else {
-        return false;
-    };
-
-    let buttons = pad.buttons();
-    let stick = pad.left_stick_y();
-
-    if !*pad_seen && (buttons != 0 || stick.unsigned_abs() > STICK_THRESHOLD as u16) {
-        *pad_seen = true;
-        log_info!("Controller reporting: buttons 0x{buttons:04X}, stick {stick}.");
-    }
-
-    buttons & BUTTON_DPAD_DOWN != 0 || stick < -STICK_THRESHOLD
 }
 
 /// Whether `key` is held, as far as this game is concerned.
@@ -560,7 +454,12 @@ fn scroll_focused(rows: i32) {
 /// Shared by the right stick click and by pressing against the bottom row: both
 /// mean "show me the next rows", and both need somewhere to go once there are
 /// no next rows left.
-fn scroll_or_wrap() {
+///
+/// The selection stays where it is and the next items arrive under it.
+/// Following the old item upward was tried first, and it reads exactly
+/// backwards: the player pressed down to reach the new items, not to keep
+/// holding the old one.
+pub fn scroll_or_wrap() {
     let Some(target) = scroll_target() else { return };
 
     if scroll_by(target, SCROLL_STEP) {
@@ -584,30 +483,4 @@ fn scroll_or_wrap() {
 fn toggle_box() {
     crate::feature::item_box::open_from_key();
     panel::request_redraw();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_press_that_arrives_at_the_bottom_row_does_not_scroll() {
-        // Seen from the middle row: the game may already have moved it.
-        for cursor in 0..4 {
-            assert!(!against_the_bottom(Some((Target::Bags, cursor)), Target::Bags), "slot {cursor}");
-        }
-        for cursor in [4, 5] {
-            assert!(against_the_bottom(Some((Target::Bags, cursor)), Target::Bags), "slot {cursor}");
-        }
-    }
-
-    #[test]
-    fn the_bottom_row_of_one_panel_is_not_that_of_another() {
-        let bottom = Some((Target::Bags, 4));
-
-        assert!(!against_the_bottom(bottom, Target::Box));
-        assert!(!against_the_bottom(Some((Target::Box, 5)), Target::Partner(0x60)));
-        assert!(!against_the_bottom(None, Target::Bags));
-        assert!(against_the_bottom(Some((Target::Box, 5)), Target::Box));
-    }
 }

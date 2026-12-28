@@ -62,6 +62,9 @@ pub struct Addresses {
     pub menu_show_selection: usize,
     /// The instruction after it.
     pub menu_show_selection_continue: usize,
+    /// The `jge` that ends a step down from the bottom row, leading to
+    /// `menu_show_selection`, once for each of the three selections below.
+    pub menu_no_row_below: [usize; 3],
     /// `cmp eax, 1` near the end of a step down, once for each selection the
     /// screen keeps: the list's, the second item's of a Combine, and the one
     /// in the partner's half. `eax` is how many slots the item there takes.
@@ -340,6 +343,7 @@ const JAN_2025: Addresses = Addresses {
     menu_read_phase_continue: 0x005E_1E94,
     menu_show_selection: 0x005E_510E,
     menu_show_selection_continue: 0x005E_5114,
+    menu_no_row_below: [0x005E_20E2, 0x005E_4CD5, 0x005E_3CA5],
     menu_step_down: [0x005E_213C, 0x005E_4D2F, 0x005E_3D2D],
     bag_find_item: 0x004D_B130,
     bag_find_item_continue: 0x004D_B135,

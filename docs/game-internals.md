@@ -400,30 +400,46 @@ Horizontal movement wraps within the six visible slots, which is already the
 behaviour a scrolling panel wants. Only the vertical moves refuse at the edge,
 and those are the two places where a window can scroll instead.
 
-### Where a scroll hook returns to
+That is the partner's half. The played one has the same paths over `+0x2B4`,
+and the second item of a Combine over `+0x2B8`.
 
-Both refusals are a single conditional jump, six bytes, which is enough room for
-a five-byte jump and a pad byte. The replacement decides between three
-destinations rather than two:
+### The press the game refuses
 
-| Case | Destination | Why |
+The refusal of a down-move is one conditional jump, `0F 8D` and a distance,
+to the end of the list's routine at `0x005E510E`:
+
+| Selection | The jump |
+|---|---|
+| the list, phase 2 (`+0x2B4`) | `0x005E20E2` |
+| second item, phase 0xB (`+0x2B8`) | `0x005E4CD5` |
+| other half, phase 7 (`+0x2BC`) | `0x005E3CA5` |
+
+Each leads to the mod first and then on to the same place. By then the game
+has settled everything else: no message is up, nothing was confirmed, and the
+selection was on the bottom row before the press. Up is left alone, because on
+the top row it goes to the tabs above the panel.
+
+What was pressed stays in two registers through the whole routine. `esi`, from
+`0x005EF420`, has what went down in this frame; `ebx`, from `0x005EF340`, has
+that and what is repeating, which a key held does after thirty frames. The
+game steps by `ebx` and the mod scrolls by `esi`, so a key held stops at the
+last row in view.
+
+| | Keys (a bit per virtual key, `[0xE2E148]`) | Answer |
 |---|---|---|
-| Move is legal | the instruction after the jump | the game's own path, unchanged |
-| Refused, but the window can scroll | `0x005E3BE3` up, `0x005E3CAB` down | scroll instead, leave the cursor where it is, and rejoin the "cursor moved" path |
-| Refused, window at the end | `0x005E510E` | the game's own refusal |
+| Up | the arrow, W, numpad 8 | `0x10`, stick `0x10000` |
+| Down | the arrow, S, numpad 2 | `0x40`, stick `0x40000` |
+| Left | the arrow, A, numpad 4 | `0x80`, stick `0x80000` |
+| Right | the arrow, D, numpad 6 | `0x20`, stick `0x20000` |
+| Confirm | Enter, F | the mask at `[0xE2D7C8]+0xB6C` |
+| Cancel | Escape | the mask at `[0xE2D7C8]+0xB70` |
 
-Rejoining at `0x005E3BE3` and `0x005E3CAB` matters: both are the instruction
-that stores the cursor. Entering there with the cursor unchanged rewrites the
-same value, which costs nothing and keeps whatever follows — the sound, the
-redraw — running exactly as the game wrote it.
+The bits of the keyboard are at `+0x160` for what went down and at `+0x1C0`
+with repeats; those of the pads at `[0xE2D7C8]+0x1A0` and `+0x1AC`, `0x2CC`
+apart, by the number at `+0xC38`.
 
-### Still unknown
-
-The menu object at `edi` holds the cursor, but nothing here says which
-character's bag the panel is showing. `+0x2C6` is read as a flag on the down
-path and is a candidate. Scrolling the wrong character's store would be worse
-than not scrolling at all, so this has to be answered before either hook is
-written.
+The mod's thread used to look at the keyboard and the pad on its own, every
+forty milliseconds: of 24 taps of one frame, 14 fell between two looks.
 
 ---
 

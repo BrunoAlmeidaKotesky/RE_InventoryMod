@@ -8,6 +8,7 @@ pub mod bag;
 pub mod confirm;
 pub mod cursor;
 pub mod detour;
+pub mod edge;
 pub mod frame;
 pub mod label;
 pub mod panel;
@@ -299,6 +300,9 @@ pub unsafe fn install_all(addresses: &Addresses) -> Hooks {
 
     // Moving down: from the right column the game could step out of the six.
     cursor::stay_among_the_six(&mut hooks.patches, &addresses.menu_step_down);
+
+    // And from the bottom row there is more to show than the game knows of.
+    edge::listen(&mut hooks.patches, &addresses.menu_no_row_below, addresses.menu_show_selection);
 
     log_info!("{} hook(s) installed.", hooks.len());
     hooks

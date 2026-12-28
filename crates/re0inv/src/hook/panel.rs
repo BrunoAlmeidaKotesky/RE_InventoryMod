@@ -199,9 +199,6 @@ pub const CURSOR_CANDIDATES: [usize; 4] = [0x2AC, 0x2B0, 0x2B4, 0x2BC];
 /// Counter the menu bumps as it moves between states.
 const OFFSET_PHASE: usize = 0x294;
 
-/// Slots across the panel. A vertical move is a step of this.
-pub const COLUMNS: i32 = 2;
-
 /// The partner half's own selection, `menu+0x2BC`.
 ///
 /// Proved by the navigation code at `0x005E3BD1`-`0x005E3D6F`, which reads and
