@@ -33,6 +33,21 @@
 //!   exchange.
 //!
 //! Entered through the submenu as before, everything behaves as before.
+//!
+//! # The list of commands that was never opened
+//!
+//! `0x005DC270` closes the list of commands, and which one it closes goes by
+//! the number written when a list is opened (`+0x32C`, at `0x005E875B`).
+//! Through the submenu that is the list just used. By the arrow no list was
+//! opened, and the number is the one of the last that was, maybe on an
+//! earlier visit. Lists 8 and 9 are those of something being taken, and
+//! theirs is an element (`+0x5B4`) the inventory by itself keeps hidden.
+//! Told to close, it never finishes, because what is hidden does not move;
+//! and the next list to open waits for it (`0x005E2F6C`). So: something
+//! taken with "Use", later the box by the arrow and back, and the first item
+//! confirmed after that left the screen answering nothing at all.
+//!
+//! Going in by the arrow therefore puts there a number that is no list.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -51,6 +66,13 @@ const TEST_RIGHT: [u8; 6] = [0xF7, 0xC3, 0x20, 0x00, 0x02, 0x00];
 /// The played half's cursor and the partner half's, visible slots 0 to 5.
 const OFFSET_CURSOR: usize = 0x2B4;
 const OFFSET_PARTNER_CURSOR: usize = 0x2BC;
+
+/// The number of the list of commands last opened, 0 to 9.
+const OFFSET_COMMANDS: usize = 0x32C;
+/// No list. What opens one and what closes one both do nothing for a number
+/// above 9 (`cmp edi, 9` at `0x005E81F5`, `cmp eax, 9` at `0x005DC324`), and
+/// opening a list writes its own over it.
+const NO_COMMANDS: i32 = 10;
 
 static LEFT_CONTINUE: AtomicUsize = AtomicUsize::new(0);
 static ENTER_EXCHANGE: AtomicUsize = AtomicUsize::new(0);
@@ -160,6 +182,10 @@ extern "C" fn goes_into_the_box(menu: usize) -> i32 {
         if !(0..crate::game::inventory::BAG_SIZE as i32).contains(&cursor) || cursor % 2 != 0 {
             return 0;
         }
+
+        // Safety: the object the game's own handler is running on, and a field
+        // that handler's list of commands writes.
+        unsafe { ((menu + OFFSET_COMMANDS) as *mut i32).write_volatile(NO_COMMANDS) };
 
         if !BY_ARROW.swap(true, Ordering::Relaxed) {
             log_info!("Box: entered with the arrow, from slot {}.", cursor + 1);
@@ -306,6 +332,43 @@ mod tests {
         };
         assert!(on_the_right_edge(2, shotgun_row));
         assert!(!on_the_right_edge(0, shotgun_row));
+    }
+
+    /// Leaving closes the list whose number is there. The arrow opened none,
+    /// and the number left from before may be of one that cannot close.
+    #[cfg(feature = "itembox")]
+    #[test]
+    fn the_arrow_leaves_no_list_of_commands_to_be_closed() {
+        use crate::feature::item_box;
+        use crate::hook::panel::tests::FakeMenu;
+
+        let _turn = crate::store::registry::tests::serial();
+        item_box::enable(12);
+
+        for last in 0..=9 {
+            let mut menu = FakeMenu::new();
+            let object = menu.object();
+            let commands = unsafe { object.add(0x32C / 4) };
+            let left = |slot| {
+                unsafe { object.add(OFFSET_CURSOR / 4).write(slot) };
+                goes_into_the_box(object as usize)
+            };
+            unsafe { commands.write(last) };
+
+            // Without the box, and from the right column, left is the game's.
+            assert_eq!(left(0), 0);
+            item_box::open_from_typewriter();
+            assert_eq!(left(1), 0);
+            assert_eq!(unsafe { commands.read() }, last);
+
+            assert_eq!(left(2), 1);
+            assert!(unsafe { commands.read() } > 9, "list {last} is still there to be closed");
+            assert_eq!(came_by_arrow(object as usize), 1);
+
+            item_box::abandon();
+        }
+
+        item_box::switch_off();
     }
 
     #[test]
