@@ -913,10 +913,28 @@ the printable strings on it. It is how the assertion above was found.
 | 1 | `0x005E1ECF` | opening |
 | 2 | `0x005E1F01` | **browsing the played half**: `0x005E1FE5`-`0x005E2313` steps `+0x2B4` |
 | 3 | `0x005E296A` | the header tabs; `+0x2B0` is the tab cursor, 1 to 5 |
-| 5, 6 | `0x005E2F6C`, `0x005E2FA5` | the action submenu opening, then shown: Use, Combine, Examine, Leave |
+| 4 | `0x005E2F31` | a move between the parts of the screen |
+| 5, 6 | `0x005E2F6C`, `0x005E2FA5` | the action submenu opening, then shown: Use, Equip, Combine, Examine, Leave, Exchange (table `0x5E57D8`) |
 | 7 | `0x005E3B74` | exchange, partner side; `+0x2BC` moves, `+0x2B4` is frozen |
-| 9 | `0x005E4953` | leaving |
+| 8 | `0x005E4469` | splitting ammunition out of a weapon |
+| 9 | `0x005E4953` | the question "leave this item here?" |
+| 0xA | `0x005E49F0` | the item being put down: see below |
 | 0xB | `0x005E4BBA` | choosing the second item of a Combine: `+0x2B8` moves, `+0x2B4` holds the first item |
+
+**Leave, and the bug it caused.** Choosing Leave (`0x005E3899`) shows the
+question and sets phase 9 (`0x005E39AD`). The handler waits for the answer
+and, on yes, asks for the played bag (`0x005E49A2`) and sets phase 0xA
+(`0x005E49C8`). Phase 0xA asks for the bag again (`0x005E4A4F`), reads the id
+and count of slot `+0x2B4`, creates that item in the world (`0x005E4B84`, to
+`0x004DE500`), clears that slot (`0x005E4B91`, to `0x004DB270`) and goes back
+to phase 2 (`0x005E4BAB`). The slot is a number the screen kept from phase 2,
+so the six in view must not change in between.
+
+From v0.1.2 to v1.5.0 the mod took phase 9 for the screen closing and brought
+the window back to the equipped weapon while the question was up. An item
+dropped from any other page left the item at the same place on the weapon's
+page instead: a hookshot, a handgun. Every phase from 2 on now holds the
+window still.
 
 Confirming an item in phase 2 (`0x005E3825`) copies `+0x2B4` into `+0x2B8` as
 the starting point of a second cursor and opens the submenu (phases 5, 6).
@@ -935,11 +953,13 @@ under it hands Use, Combine and Examine a different item than the one on
 screen. While a second item is being chosen (phase 0xB), the mod holds the
 row of `+0x2B4` in place and scrolls the other two rows over the rest of the
 store, so the first item keeps its slot wherever the second cursor goes.
-`+0x290` is not a state: it is a pending transition the update's tail carries
-out and clears within the frame (6 = rebuild the panels, written by Combine,
-by the exchange action and by closing alike). `+0x2AC` read zero in every
-sample of a live session; whatever the state machine writes there, it is not
-the mode the disassembly suggested.
+`+0x290` says which of the menu's screens is running, through the table at
+`0x5DCD90` (`0x005DCB60`): 0 the item list and the phases above, 1 Examine
+(`0x005DD910`, its step at `+0x298`), 2 taking an item (`0x005E1020`, its step
+at `+0x2A8`), 5 the personal item (`0x005DCE10`), 6 waits for the fade, zeroes
+the cursors and closes. The phase keeps its value while another screen runs:
+Examine runs with phase 6. `+0x2AC` says why the screen is closing (1, 2 or 3)
+and is zero otherwise.
 
 One more consequence of sliding items under a still selection: the game never
 lets the selection rest on the tail of a two-slot item (its moves pull it onto

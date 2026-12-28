@@ -102,9 +102,9 @@ fn take_request() -> bool {
 /// through this mod.
 pub unsafe fn redraw_if_requested() {
     // Only while the screen is up and interactive. Its object may be freed
-    // once it is gone, and while it opens or leaves its widgets may not exist
-    // yet: a redraw then is the same null write either way. Checked before
-    // the request is taken so it stays pending.
+    // once it is gone, and while it opens its widgets may not exist yet: a
+    // redraw then is the same null write either way. Checked before the
+    // request is taken so it stays pending.
     if !screen_holds_the_window() {
         return;
     }
@@ -196,17 +196,16 @@ const OFFSET_SECOND_CURSOR: usize = 0x2B8;
 /// The menu phase while the second item of a Combine is being chosen.
 pub const PHASE_SECOND_ITEM: i32 = 11;
 
-/// A pending transition, `menu+0x290`: set by an action for the update's
-/// tail to carry out and cleared there. Six is "rebuild the panels", written
-/// by Combine (`0x005E2E49`), by the exchange action (`0x005E2EB3`) and by
-/// closing (`0x005E3662`) alike. It lasts one frame, which is how it was
-/// mistaken for a state once.
-const OFFSET_TRANSITION: usize = 0x290;
+/// Which of the menu's screens is running, `menu+0x290`, dispatched through
+/// the table at `0x5DCD90` (`0x005DCB60`): 0 the item list, whose own state is
+/// the phase above; 1 Examine; 2 taking an item; 6 waits for the fade before
+/// closing. An action writes it for the next frame, which is why it was taken
+/// for a one-frame transition once.
+const OFFSET_SCREEN: usize = 0x290;
 
-/// `menu+0x2AC`, written 1, 2 or 3 by the state machine. Read zero in every
-/// sample of a live session, so whatever it means, it is not the mode the
-/// disassembly suggested. Kept in the snapshot only.
-const OFFSET_MODE: usize = 0x2AC;
+/// Why the screen is closing, `menu+0x2AC`: 1, 2 or 3, zero otherwise. Kept in
+/// the snapshot only.
+const OFFSET_CLOSING: usize = 0x2AC;
 
 /// Set with the cursor when the game pulls it left onto the head of a
 /// two-slot item (`0x005E206C`): the column the player actually wanted, which
@@ -754,16 +753,24 @@ pub fn is_open() -> bool {
     phase().is_some_and(|phase| phase != PHASE_CLOSED)
 }
 
-/// Whether the screen is up and the player is working in it: the phases in
-/// which the window may rest away from the equipped item without the game
-/// acting on it. Phases 0, 1 and 9 — closed, opening, leaving — are where the
-/// world is about to read the bag, and unknown phases count as the world.
+/// Whether the item list is up and keeps slot numbers between one frame and
+/// the next. While it does, the window belongs to the screen: moving it puts
+/// another item under a slot the game has already chosen.
 ///
-/// From the dispatch table and a watched session: 2 browsing, 3 the tabs,
-/// 5 and 6 the action submenu, 7 the partner half, 11 the second item; 4,
-/// 8 and 10 are transitions inside the screen.
+/// Every phase of the list counts, from the dispatch table at `0x5E5794`:
+/// 2 browsing, 3 the tabs, 4 a move between the two, 5 and 6 the action
+/// submenu, 7 the partner half, 8 the ammunition split, 9 "leave this item
+/// here?", 10 the item being put down, 11 the second item of a Combine. Only
+/// 0 and 1, closed and opening, are the world about to read the bag, and
+/// unknown phases count as the world.
+///
+/// Phase 9 was taken for the screen closing from v0.1.2 to v1.5.0. It is the
+/// question the game asks before leaving an item on the floor (`0x005E4953`):
+/// the window went back to the equipped weapon while the question was up, and
+/// phase 10 then put down whatever sat at the chosen slot of the weapon's
+/// page. Hookshots and handguns were lost that way.
 pub fn screen_holds_the_window() -> bool {
-    matches!(phase(), Some(2..=8) | Some(10) | Some(PHASE_SECOND_ITEM))
+    matches!(phase(), Some(PHASE_BROWSING..=PHASE_LAST))
 }
 
 /// The second cursor; see `OFFSET_SECOND_CURSOR`.
@@ -776,8 +783,8 @@ pub fn second_cursor() -> Option<i32> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Snapshot {
     pub phase: i32,
-    pub transition: i32,
-    pub mode: i32,
+    pub screen: i32,
+    pub closing: i32,
     pub action: i32,
     pub cursor: i32,
     pub second_cursor: i32,
@@ -805,8 +812,8 @@ pub fn snapshot() -> Option<Snapshot> {
 
     Some(Snapshot {
         phase: read(OFFSET_PHASE)?,
-        transition: read(OFFSET_TRANSITION)?,
-        mode: read(OFFSET_MODE)?,
+        screen: read(OFFSET_SCREEN)?,
+        closing: read(OFFSET_CLOSING)?,
         action: read(0x2B0)?,
         cursor: read(OFFSET_CURSOR)?,
         second_cursor: read(OFFSET_SECOND_CURSOR)?,
@@ -985,5 +992,59 @@ struct RedrawGuard;
 impl Drop for RedrawGuard {
     fn drop(&mut self) {
         REDRAWING.store(false, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// A block of memory standing in for the menu object, recorded as the one
+    /// the panel was drawn against.
+    ///
+    /// `MENU` is process-wide, so a test using this holds the registry's
+    /// `serial` turn. Dropping it forgets the object, as closing down does.
+    pub(crate) struct FakeMenu(Box<[u32; 0x100]>);
+
+    impl FakeMenu {
+        /// Closed, with every cursor on the first slot.
+        pub(crate) fn new() -> FakeMenu {
+            let menu = FakeMenu(Box::new([0; 0x100]));
+            MENU.store(menu.0.as_ptr() as usize, Ordering::Relaxed);
+            menu
+        }
+
+        fn put(&mut self, offset: usize, value: i32) {
+            self.0[offset / 4] = value as u32;
+        }
+
+        pub(crate) fn phase(&mut self, phase: i32) {
+            self.put(OFFSET_PHASE, phase);
+        }
+
+        pub(crate) fn cursor(&mut self, slot: i32) {
+            self.put(OFFSET_CURSOR, slot);
+        }
+    }
+
+    impl Drop for FakeMenu {
+        fn drop(&mut self) {
+            MENU.store(0, Ordering::Relaxed);
+        }
+    }
+
+    /// Every phase in which the state machine keeps a slot number for later:
+    /// the browsing, the submenu, the exchange, both halves of "leave this
+    /// here?" and the second item of a Combine. Closed and opening are the
+    /// only two that belong to the world.
+    #[test]
+    fn only_closed_and_opening_give_the_window_back_to_the_world() {
+        let _turn = crate::store::registry::tests::serial();
+        let mut menu = FakeMenu::new();
+
+        for phase in 0..=PHASE_LAST {
+            menu.phase(phase);
+            assert_eq!(screen_holds_the_window(), phase >= 2, "phase {phase}");
+        }
     }
 }

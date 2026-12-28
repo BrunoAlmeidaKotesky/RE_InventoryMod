@@ -1287,4 +1287,77 @@ pub(crate) mod tests {
         assert_eq!(partner.len(), 1);
         assert_eq!(partner[0].2[..2], store(&[21, 22])[..]);
     }
+
+    // --- What the inventory screen does with a slot number it kept ---
+
+    const HANDGUN: i32 = 3;
+    const HOOKSHOT: i32 = 104;
+    const TAIL: i32 = 180;
+
+    /// The game's "clear this slot" (`0x004DB270`), on the bag it was handed.
+    fn game_clears(view: *mut Bag, slot: usize) {
+        unsafe {
+            let mut bag = read(view);
+            bag.items[slot] = Item::EMPTY;
+            if bag.equipped_index == slot as i32 {
+                bag.equipped_index = -1;
+            }
+            write(view, &bag);
+        }
+    }
+
+    fn id_at(view: *mut Bag, slot: usize) -> i32 {
+        unsafe { read(view) }.items[slot].id
+    }
+
+    /// The report: "I lost a hookshot", "Rebecca loses pistol for some
+    /// reason". The player scrolls to the second page and leaves an item on
+    /// the floor. The game asks "leave this here?" in phase 9 and puts the
+    /// item down in phase 10, from the slot number it kept. The mod took
+    /// phase 9 for the screen closing and brought the window back to the
+    /// weapon, so what went to the floor was whatever sat at the same place
+    /// on the weapon's page.
+    #[test]
+    fn leaving_an_item_leaves_the_one_that_was_chosen() {
+        let _turn = serial();
+        let owner = fresh_owner();
+        let mut menu = crate::hook::panel::tests::FakeMenu::new();
+
+        game_writes(owner, FIRST, &[HANDGUN, 0x10, HOOKSHOT, TAIL, 0x30, 0x31]);
+        unsafe {
+            let own = (owner + FIRST) as *mut Bag;
+            let mut bag = read(own);
+            bag.equipped_index = 0;
+            write(own, &bag);
+        }
+        with_view(view_of(owner, FIRST), |window| {
+            for (index, id) in (6..12).zip([0x40, 0x41, 0x42, 0x43, 0x44, 0x45]) {
+                window.store_mut().set(index, item(id));
+            }
+        });
+
+        // Browsing, scrolled to the second page, on the third slot.
+        menu.phase(2);
+        menu.cursor(2);
+        with_view(view_of(owner, FIRST), |window| window.set_position(6));
+
+        menu.phase(6);
+        assert_eq!(id_at(view_of(owner, FIRST), 2), 0x42);
+
+        // "Leave this here?" stays up for as long as the player takes.
+        menu.phase(9);
+        assert_eq!(id_at(view_of(owner, FIRST), 2), 0x42);
+        assert_eq!(id_at(view_of(owner, FIRST), 2), 0x42);
+
+        // Yes. The game reads the slot again and clears it.
+        menu.phase(10);
+        let view = view_of(owner, FIRST);
+        assert_eq!(id_at(view, 2), 0x42);
+        game_clears(view, 2);
+
+        menu.phase(2);
+        let left = store_ids(owner, FIRST);
+        assert!(!left.contains(&0x42), "the item chosen is the one put down");
+        assert_eq!(left[..4], [HANDGUN, 0x10, HOOKSHOT, TAIL]);
+    }
 }
