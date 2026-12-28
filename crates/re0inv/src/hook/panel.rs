@@ -12,7 +12,7 @@
 //! Nothing here changes behaviour. The original instructions are re-executed
 //! and control goes straight back.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -663,16 +663,36 @@ unsafe fn say(lines: &mut Lines, wanted: [String; 3]) {
     }
 }
 
+/// Which calls of `tick_lines` look at the screen: one in eight, and the first
+/// one with another screen up. The list asks for a bag on every frame, but the
+/// question about an item being taken does so once and is then up for as long
+/// as the player thinks, with the counter of the list left over its picture.
+struct Looks {
+    calls: AtomicUsize,
+    screen: AtomicI32,
+}
+
+impl Looks {
+    const fn new() -> Looks {
+        Looks { calls: AtomicUsize::new(0), screen: AtomicI32::new(SCREEN_GONE) }
+    }
+
+    fn due(&self, screen: i32) -> bool {
+        let another = self.screen.swap(screen, Ordering::Relaxed) != screen;
+        self.calls.fetch_add(1, Ordering::Relaxed).is_multiple_of(8) || another
+    }
+}
+
 /// Keeps the lines current between draws. Called every time the inventory
-/// asks for a bag, which while it is open is at least once a frame; the
-/// screen is looked at a few times a second.
+/// asks for a bag.
 ///
 /// # Safety
 /// On the game's thread.
 pub unsafe fn tick_lines() {
-    static TICKS: AtomicUsize = AtomicUsize::new(0);
+    static LOOKS: Looks = Looks::new();
 
-    if !TICKS.fetch_add(1, Ordering::Relaxed).is_multiple_of(8) {
+    let screen = menu().and_then(|menu| crate::debug::memory::read_i32(menu + OFFSET_SCREEN));
+    if !LOOKS.due(screen.unwrap_or(SCREEN_GONE)) {
         return;
     }
 
@@ -1710,6 +1730,21 @@ pub(crate) mod tests {
         menu.screen(SCREEN_TAKING, NOT_CLOSING);
         menu.shown(false);
         assert!(!has_lines_to_keep(address));
+    }
+
+    #[test]
+    fn another_screen_is_looked_at_on_the_first_call() {
+        let looks = Looks::new();
+        let count = |screen: i32, calls: usize| (0..calls).filter(|_| looks.due(screen)).count();
+
+        assert_eq!(count(SCREEN_LIST, 1), 1);
+        assert_eq!(count(SCREEN_LIST, 7), 0);
+        assert_eq!(count(SCREEN_LIST, 80), 10);
+
+        // The first call of the eight has just gone by.
+        assert_eq!(count(SCREEN_LIST, 1), 1);
+        assert_eq!(count(SCREEN_TAKING, 1), 1);
+        assert_eq!(count(SCREEN_TAKING, 6), 0);
     }
 
     /// Making room for the item being taken leaves its picture for the list
