@@ -28,7 +28,7 @@ use crate::core::gamepad::{
 use crate::core::logging::{log_debug, log_info};
 use crate::debug::probe;
 use crate::game::inventory::{BAG_SIZE, SLOT_TWO_FILLER};
-use crate::hook::panel;
+use crate::hook::panel::{self, Selection};
 use crate::store::registry;
 use crate::win32::{
     GetAsyncKeyState, GetCurrentProcessId, GetForegroundWindow, GetWindowThreadProcessId,
@@ -189,19 +189,7 @@ pub fn run(ini: PathBuf, debug_keys: bool) {
         }
         ROW_HELD.store(held_row.is_some(), Ordering::Relaxed);
 
-        // The game's own down-move lands on the tail of a two-slot item when
-        // it comes down the right column (`0x005E20D6`, `0x005E4CC9`); its
-        // up-move is the only one that pulls onto the head. So whichever
-        // selection is live is checked whenever it moves, not only after a
-        // scroll of ours, and pulled the way the up-move would have.
-        let active = active_selection();
-        let before = last_active;
-        if active != last_active {
-            last_active = active;
-            if let Some((target, _)) = active {
-                settle_cursor(target);
-            }
-        }
+        let before = std::mem::replace(&mut last_active, active_selection());
 
         let down = holding_down(&controller, &mut pad_seen);
 
@@ -289,16 +277,29 @@ enum Target {
 /// from the game's own thread instead, which is a larger change than the
 /// exposure warrants today.
 fn scroll_target() -> Option<Target> {
+    match live_selection()? {
+        // Choosing the second item of a Combine: allowed once the first
+        // item's row is held still, which is what keeps `+0x2B4` true.
+        (_, Selection::Second) if !ROW_HELD.load(Ordering::Relaxed) => None,
+        (target, _) => Some(target),
+    }
+}
+
+/// The selection the player's keys move right now, and what it moves over.
+fn live_selection() -> Option<(Target, Selection)> {
     match panel::phase()? {
-        panel::PHASE_PARTNER_HALF if crate::feature::item_box::is_open() => Some(Target::Box),
+        panel::PHASE_BROWSING => Some((Target::Bags, Selection::Played)),
+        panel::PHASE_SECOND_ITEM => Some((Target::Bags, Selection::Second)),
+        panel::PHASE_PARTNER_HALF if crate::feature::item_box::is_open() => {
+            Some((Target::Box, Selection::OtherHalf))
+        }
         // An exchange aimed at the partner: only the partner's bag slides.
         // The played half holds the item being given by its slot number, so
         // it must stay exactly where it is.
-        panel::PHASE_PARTNER_HALF => crate::hook::accessor::partner_offset().map(Target::Partner),
-        panel::PHASE_BROWSING => Some(Target::Bags),
-        // Choosing the second item of a Combine: allowed once the first
-        // item's row is held still, which is what keeps `+0x2B4` true.
-        panel::PHASE_SECOND_ITEM if ROW_HELD.load(Ordering::Relaxed) => Some(Target::Bags),
+        panel::PHASE_PARTNER_HALF => {
+            let offset = crate::hook::accessor::partner_offset()?;
+            Some((Target::Partner(offset), Selection::OtherHalf))
+        }
         _ => None,
     }
 }
@@ -306,24 +307,11 @@ fn scroll_target() -> Option<Target> {
 /// Whether a row of the played bag is currently held still.
 static ROW_HELD: AtomicBool = AtomicBool::new(false);
 
-/// The selection the player is moving right now, and where it is.
+/// What a scroll would move right now, and the slot its selection is on.
 fn active_selection() -> Option<(Target, i32)> {
     let target = scroll_target()?;
-    let cursor = match target {
-        Target::Bags => played_cursor()?,
-        Target::Box | Target::Partner(_) => panel::partner_cursor()?,
-    };
-    Some((target, cursor))
-}
-
-/// The cursor that moves over the played half right now: the second one
-/// while a second item is being chosen, the first otherwise.
-fn played_cursor() -> Option<i32> {
-    if panel::phase() == Some(panel::PHASE_SECOND_ITEM) {
-        panel::second_cursor()
-    } else {
-        panel::cursor()
-    }
+    let (_, selection) = live_selection()?;
+    Some((target, selection.slot()?))
 }
 
 /// Holds the first item's row; returns the bag offset it was held in.
@@ -344,54 +332,38 @@ fn hold_first_item() -> Option<usize> {
 
 /// What every scroll ends with: the selection checked against what slid
 /// under it, the panel redrawn, the log told.
-fn after_scroll(target: Target) {
-    settle_cursor(target);
+fn after_scroll() {
+    settle_selection();
     panel::request_redraw();
     report();
 }
 
-/// Pulls the selection off the tail of a two-slot item the scroll left it on.
+/// Pulls the selection off the tail of a two-slot item, if it is on one.
 ///
-/// The game never lets the selection rest on a tail; a window sliding under
-/// a still selection can. Examining the tail asks the item table about the
-/// filler, which ends the game, so the selection is pulled onto the head the
-/// way the game's own moves do it.
-fn settle_cursor(target: Target) {
-    let slot = |cursor: Option<i32>| cursor.and_then(|c| usize::try_from(c).ok());
+/// Two things put it there: the game's own step down the right column
+/// (`0x005E20D6`, `0x005E4CC9`), and a window sliding under a selection that
+/// stays. Asked by the hook ahead of the keys, every frame the list is up, so
+/// that nothing is ever confirmed on a tail; and after every scroll, so that
+/// it does not show there either.
+pub fn settle_selection() {
+    let Some((target, selection)) = live_selection() else { return };
+    let Some(cursor) = selection.slot() else { return };
+    let Ok(slot) = usize::try_from(cursor) else { return };
 
-    let second = panel::phase() == Some(panel::PHASE_SECOND_ITEM);
-
-    let on_tail = match target {
-        Target::Bags => {
-            let Some(offset) = crate::hook::accessor::played_offset() else { return };
-            let Some(cursor) = slot(played_cursor()) else { return };
-            registry::item_in_view(offset, cursor).is_some_and(|item| item.id == SLOT_TWO_FILLER)
-        }
-        Target::Box => {
-            let Some(cursor) = slot(panel::partner_cursor()) else { return };
-            crate::feature::item_box::item_in_view(cursor)
-                .is_some_and(|item| item.id == SLOT_TWO_FILLER)
-        }
-        Target::Partner(offset) => {
-            let Some(cursor) = slot(panel::partner_cursor()) else { return };
-            registry::item_in_view(offset, cursor).is_some_and(|item| item.id == SLOT_TWO_FILLER)
-        }
+    let under_it = match target {
+        Target::Bags => crate::hook::accessor::played_offset()
+            .and_then(|offset| registry::item_in_view(offset, slot)),
+        Target::Box => crate::feature::item_box::item_in_view(slot),
+        Target::Partner(offset) => registry::item_in_view(offset, slot),
     };
-
-    if !on_tail {
+    if !under_it.is_some_and(|item| item.id == SLOT_TWO_FILLER) {
         return;
     }
 
-    log_info!("The selection was left on the tail of a two-slot item; pulled onto its head.");
+    log_info!("The selection was on the tail of a two-slot item; pulled onto its head.");
 
-    // Safety: the screen is up, or the scroll would not have been allowed.
-    unsafe {
-        match target {
-            Target::Bags if second => panel::pull_second_cursor_left(),
-            Target::Bags => panel::pull_cursor_left(),
-            Target::Box | Target::Partner(_) => panel::pull_partner_cursor_left(),
-        }
-    }
+    // Safety: the phase says that the screen is up.
+    unsafe { panel::pull_left(selection, cursor) };
 }
 
 fn scroll_by(target: Target, rows: i32) -> bool {
@@ -456,7 +428,7 @@ fn try_edge_scroll(before: Option<(Target, i32)>) {
     // arrive under it. Following the old item upward was tried first, and it
     // reads exactly backwards: the player pressed down to reach the new items,
     // not to keep holding the old one.
-    after_scroll(target);
+    after_scroll();
 }
 
 /// Whether "down" is being asked for, by keyboard or controller.
@@ -577,7 +549,7 @@ fn scroll_focused(rows: i32) {
     let Some(target) = scroll_target() else { return };
 
     if scroll_by(target, rows) {
-        after_scroll(target);
+        after_scroll();
     } else {
         report();
     }
@@ -592,13 +564,13 @@ fn scroll_or_wrap() {
     let Some(target) = scroll_target() else { return };
 
     if scroll_by(target, SCROLL_STEP) {
-        after_scroll(target);
+        after_scroll();
         return;
     }
 
     if rewind(target) {
         log_info!("Wrapped back to the first slot.");
-        after_scroll(target);
+        after_scroll();
     }
 }
 

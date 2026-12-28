@@ -459,12 +459,15 @@ pub fn unpin(offset: usize, keep: Option<usize>) -> bool {
 }
 
 /// The item showing in visible slot `slot` of the bag at `offset`.
+///
+/// Out of the bag the game was handed, not out of the store: what the game
+/// has written there this frame reaches the store only the next time it asks
+/// for the bag.
 pub fn item_in_view(offset: usize, slot: usize) -> Option<Item> {
     let registry = REGISTRY.lock().ok()?;
 
     let entry = registry.entries.iter().find(|e| e.offset == offset)?;
-    let index = entry.window.store_index(slot)?;
-    entry.window.store().get(index)
+    entry.read_view().items.get(slot).copied()
 }
 
 /// Brings every store's window back onto its equipped item, if it left it.
@@ -1140,6 +1143,24 @@ pub(crate) mod tests {
     /// The bag the game would be handed, asked the way an accessor asks.
     pub(crate) fn view_of(owner: usize, offset: usize) -> *mut Bag {
         unsafe { view_for(owner, offset) }
+    }
+
+    /// The game writes into the six between two looks at the bag. What is in
+    /// view is what it wrote, before the store has heard of it.
+    #[test]
+    fn what_is_in_view_is_what_the_game_sees() {
+        let _turn = serial();
+        let owner = fresh_owner();
+        game_writes(owner, FIRST, &[1, 2, 3, 4, 5, 6]);
+        let view = view_of(owner, FIRST);
+        with_view(view, |window| window.scroll_rows(1));
+
+        assert_eq!(item_in_view(FIRST, 0), Some(item(3)));
+        unsafe { (*view).items[0] = item(9) };
+
+        assert_eq!(item_in_view(FIRST, 0), Some(item(9)));
+        assert_eq!(item_in_view(FIRST, BAG_SIZE), None);
+        assert_eq!(item_in_view(SECOND, 0), None);
     }
 
     /// What the store behind a bag holds, asked the way an accessor asks.

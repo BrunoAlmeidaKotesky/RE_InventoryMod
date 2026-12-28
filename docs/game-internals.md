@@ -1238,19 +1238,46 @@ The up-move checks the left neighbour of a right-column slot and pulls the
 selection onto the head of a two-slot item (`0x005E2019`-`0x005E206C`, noting
 the column in `+0x2C4`); the right-move steps over the whole item. The
 down-move does neither (`0x005E20D6`-`0x005E2153`): from the right column it
-lands on whatever is below, tail included. Confirming there saves the tail's
-slot, and Examine builds its viewer for the filler, id 180, whose keyframe
-lookup at `0x005F5A90` finds no range and asserts at `0x005F5ABE`. The mod
-replaces the save at `0x005E382B` so the head is saved and the selection is
-pulled onto it, the way the up-move would have.
+lands on whatever is below, tail included.
+
+Confirming there opens the actions of the filler, id 180: Use, Combine,
+Examine, Leave and Exchange, without Equip (`0x005E28E6` picks them by the
+id). They run off the table at `0x5E57D8`, by the numbers at `+0x330`:
+
+| # | Action | Code | What it does with the selection, `+0x2B4` |
+|---|---|---|---|
+| 0 | Use | `0x005E3185` | looks up the item there (`0x005E3267`) |
+| 1 | Equip | `0x005E36A1` | compares it with the slot in hand (`0x005E37C7`) |
+| 2 | Combine | `0x005E3808` | copies it to `+0x2B8` (`0x005E382B`), phase 0xB |
+| 3 | Examine | `0x005E3869` | nothing: goes to screen 1, which opens on the item |
+| 4 | Leave | `0x005E3899` | looks up the item there (`0x005E38B7`) |
+| 5 | Exchange | `0x005E3A48` | nothing: phase 7, with `+0x2BC` at zero |
+
+Examine builds its viewer for the filler, whose keyframe lookup at
+`0x005F5A90` finds no range and asserts at `0x005F5ABE`: the game closes
+(`re0hd.exe.15876.dmp`). Replacing the save at `0x005E382B` covers Combine and
+nothing else.
+
+The game takes no confirm in the first two frames after the selection moves,
+so at sixty frames a second the first one lands fifty milliseconds after a
+step. The mod's thread looked every forty, and pulled the selection off the
+tail in time unless something held that thread back: with it held on purpose,
+six presses of six opened the filler's actions.
+
+It is settled on the game's thread now, on both sides of the keys: at
+`0x005E510E`, where every branch of the list's routine (`0x005E1D10`) ends and
+the panel starts to be redone, and at `0x005E1E8E`, where the phase is read
+before any key acts. Settled at the end of the step, a confirm is taken from
+the third frame on, as after any other step. Settled only at the start of the
+next one the selection moved twice, and the two frames without a confirm were
+served twice.
 
 The second cursor's own moves in phase 0xB have the same shape: the down-move
 at `0x005E4CC9` adds two, refuses at six (`jge 0x005E510E`), reads the item
 through the played-bag accessor and restores the right column from `+0x2C5`;
 the up-move pulls onto a head at `0x005E4C99` and sets `+0x2C5`; the
-right-move wraps at `0x005E4E1F`. The shared tail at `0x005E510E` only
-updates widgets: nothing normalises a selection left on a tail, in either
-phase.
+right-move wraps at `0x005E4E1F`. The shared end at `0x005E510E` only
+updates widgets: the game itself normalises nothing there, in any phase.
 
 ### Stepping out of the six
 

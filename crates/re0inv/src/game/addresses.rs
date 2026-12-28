@@ -52,6 +52,16 @@ pub struct Addresses {
     pub menu_confirm_save: usize,
     /// The instruction after it.
     pub menu_confirm_continue: usize,
+    /// `mov eax, [edi+0x294]` in the item list's routine: the phase is read
+    /// here every frame, once the keys are known and before any of them acts.
+    pub menu_read_phase: usize,
+    /// The instruction after it.
+    pub menu_read_phase_continue: usize,
+    /// `lea esi, [edi+0x3F4]` in the same routine: the keys have acted, and
+    /// from here on the panel is made to show it.
+    pub menu_show_selection: usize,
+    /// The instruction after it.
+    pub menu_show_selection_continue: usize,
     /// `cmp eax, 1` near the end of a step down, once for each selection the
     /// screen keeps: the list's, the second item's of a Combine, and the one
     /// in the partner's half. `eax` is how many slots the item there takes.
@@ -326,6 +336,10 @@ const JAN_2025: Addresses = Addresses {
     exchange_count_empty_callers: [0x005E_41FC, 0x005E_4209],
     menu_confirm_save: 0x005E_382B,
     menu_confirm_continue: 0x005E_3831,
+    menu_read_phase: 0x005E_1E8E,
+    menu_read_phase_continue: 0x005E_1E94,
+    menu_show_selection: 0x005E_510E,
+    menu_show_selection_continue: 0x005E_5114,
     menu_step_down: [0x005E_213C, 0x005E_4D2F, 0x005E_3D2D],
     bag_find_item: 0x004D_B130,
     bag_find_item_continue: 0x004D_B135,

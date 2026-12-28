@@ -16,6 +16,7 @@ pub mod patch;
 pub mod reload;
 pub mod search;
 pub mod stack;
+pub mod step;
 pub mod tally;
 
 use std::sync::Mutex;
@@ -277,6 +278,23 @@ pub unsafe fn install_all(addresses: &Addresses) -> Hooks {
         addresses.menu_confirm_save,
         &confirm::SAVE_SLOT,
         confirm::confirm_stub as unsafe extern "C" fn() as usize,
+    );
+
+    // On both sides of the keys: the selection must not be on a filler.
+    step::set_continue(addresses.menu_read_phase_continue, addresses.menu_show_selection_continue);
+    detour::jump_over(
+        &mut hooks.patches,
+        "the start of the item list's step",
+        addresses.menu_read_phase,
+        &step::READ_PHASE,
+        step::start_stub as unsafe extern "C" fn() as usize,
+    );
+    detour::jump_over(
+        &mut hooks.patches,
+        "the end of the item list's step",
+        addresses.menu_show_selection,
+        &step::FIRST_TAB,
+        step::end_stub as unsafe extern "C" fn() as usize,
     );
 
     // Moving down: from the right column the game could step out of the six.

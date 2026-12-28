@@ -988,12 +988,6 @@ pub fn screen_holds_the_window() -> bool {
     matches!(phase(), Some(PHASE_BROWSING..=PHASE_LAST))
 }
 
-/// The second cursor; see `OFFSET_SECOND_CURSOR`.
-pub fn second_cursor() -> Option<i32> {
-    let menu = menu()?;
-    crate::debug::memory::read_i32(menu + OFFSET_SECOND_CURSOR)
-}
-
 /// The menu fields the mod reasons about, for watching them change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Snapshot {
@@ -1080,62 +1074,61 @@ pub unsafe fn save_confirmed_slot(menu: usize, slot: i32, pulled: bool) {
     }
 }
 
-/// Moves the played half's selection one slot left, onto the head of a
-/// two-slot item whose tail it is resting on.
+/// The selections the list keeps, one for each thing being chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Selection {
+    /// In the played half, `+0x2B4`.
+    Played,
+    /// The second item of a Combine, `+0x2B8`.
+    Second,
+    /// In the partner's half, `+0x2BC`.
+    OtherHalf,
+}
+
+impl Selection {
+    /// The slot it is on, from zero.
+    pub fn slot(self) -> Option<i32> {
+        crate::debug::memory::read_i32(menu()? + self.fields().0)
+    }
+
+    /// Where its slot is kept, and the byte that says it belongs in the right
+    /// column.
+    fn fields(self) -> (usize, usize) {
+        match self {
+            Selection::Played => (OFFSET_CURSOR, OFFSET_COLUMN_PREFERENCE),
+            Selection::Second => (OFFSET_SECOND_CURSOR, OFFSET_COLUMN_PREFERENCE + 1),
+            Selection::OtherHalf => (OFFSET_PARTNER_CURSOR, OFFSET_COLUMN_PREFERENCE + 2),
+        }
+    }
+}
+
+/// Moves a selection from slot `from` to the one on its left: off the tail of
+/// a two-slot item and onto its head.
 ///
-/// The game never lets the selection rest on a tail: its own moves pull it
-/// onto the head (`0x005E2066`) and remember the column (`+0x2C4`). Sliding
-/// the window under a still selection can leave it on a tail, and examining
-/// or using the tail asks the item table about the filler, id 180, which is
-/// past its end (`0x005F5ABE`) and ends the game. Done the way the game does
-/// it, so its next move behaves as if it had pulled the selection itself.
+/// The game's step up does this by itself (`0x005E2066`) and remembers the
+/// column (`+0x2C4`). Its step down does not look, and a window sliding under
+/// a still selection can leave it on a tail as well. The actions opened there
+/// are the filler's: Examine asks for the data of item 180, which has none
+/// (`0x005F5ABE`), and that ends the game. Done here the way the game does it,
+/// so its next step behaves as if it had pulled the selection itself.
+///
+/// Only if it is still on `from`. Both the game's thread and the mod's own
+/// come here, and two of them pulling the same selection would take it one
+/// slot too far.
 ///
 /// # Safety
 /// The inventory screen must be up, so the menu object is alive.
-pub unsafe fn pull_cursor_left() {
-    let Some(menu) = live_menu() else { return };
-
-    let cursor = (menu + OFFSET_CURSOR) as *mut i32;
-    let value = cursor.read_volatile();
-    if value <= 0 {
+pub unsafe fn pull_left(selection: Selection, from: i32) {
+    if from <= 0 {
         return;
     }
-
-    cursor.write_volatile(value - 1);
-    ((menu + OFFSET_COLUMN_PREFERENCE) as *mut u8).write_volatile(1);
-}
-
-/// The same for the second cursor, with its own column flag at `+0x2C5`.
-///
-/// # Safety
-/// As `pull_cursor_left`.
-pub unsafe fn pull_second_cursor_left() {
     let Some(menu) = live_menu() else { return };
 
-    let cursor = (menu + OFFSET_SECOND_CURSOR) as *mut i32;
-    let value = cursor.read_volatile();
-    if value <= 0 {
-        return;
+    let (slot, column) = selection.fields();
+    let slot = AtomicI32::from_ptr((menu + slot) as *mut i32);
+    if slot.compare_exchange(from, from - 1, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+        ((menu + column) as *mut u8).write_volatile(1);
     }
-
-    cursor.write_volatile(value - 1);
-    ((menu + OFFSET_COLUMN_PREFERENCE + 1) as *mut u8).write_volatile(1);
-}
-
-/// The same for the partner half's selection.
-///
-/// # Safety
-/// As `pull_cursor_left`.
-pub unsafe fn pull_partner_cursor_left() {
-    let Some(menu) = live_menu() else { return };
-
-    let cursor = (menu + OFFSET_PARTNER_CURSOR) as *mut i32;
-    let value = cursor.read_volatile();
-    if value <= 0 {
-        return;
-    }
-
-    cursor.write_volatile(value - 1);
 }
 
 /// The state of this module's locks, for the hang report.
@@ -1276,12 +1269,68 @@ pub(crate) mod tests {
         pub(crate) fn partner_cursor(&mut self, slot: i32) {
             self.put(OFFSET_PARTNER_CURSOR, slot);
         }
+
+        /// The object itself, for code that is handed it in a register.
+        #[cfg(feature = "itembox")]
+        pub(crate) fn object(&mut self) -> *mut u32 {
+            self.0.as_mut_ptr()
+        }
     }
 
     impl Drop for FakeMenu {
         fn drop(&mut self) {
             MENU.store(0, Ordering::Relaxed);
         }
+    }
+
+    /// Each selection has a slot and a byte of its own, and the game's thread
+    /// and the mod's may both have seen the same one on a tail.
+    #[test]
+    fn a_selection_is_pulled_off_a_tail_once_and_alone() {
+        let _turn = crate::store::registry::tests::serial();
+        let columns = OFFSET_COLUMN_PREFERENCE / 4;
+
+        for (selection, field, column) in [
+            (Selection::Played, 0x2B4, 0x0000_0001),
+            (Selection::Second, 0x2B8, 0x0000_0100),
+            (Selection::OtherHalf, 0x2BC, 0x0001_0000),
+        ] {
+            let mut menu = FakeMenu::new();
+            menu.phase(PHASE_BROWSING);
+            for each in [0x2B4, 0x2B8, 0x2BC] {
+                menu.put(each, 5);
+            }
+            assert_eq!(selection.slot(), Some(5));
+
+            unsafe {
+                pull_left(selection, 5);
+                pull_left(selection, 5);
+            }
+
+            assert_eq!(selection.slot(), Some(4), "{selection:?}");
+            assert_eq!(menu.0[columns], column, "{selection:?} belongs in the right column");
+            for other in [0x2B4, 0x2B8, 0x2BC].into_iter().filter(|other| *other != field) {
+                assert_eq!(menu.0[other / 4], 5, "{selection:?} took +0x{other:X} along");
+            }
+
+            // Nothing to the left of the first slot.
+            menu.put(field, 0);
+            unsafe { pull_left(selection, 0) };
+            assert_eq!(selection.slot(), Some(0));
+        }
+    }
+
+    /// With the screen gone there is no selection to touch.
+    #[test]
+    fn nothing_is_pulled_on_a_screen_that_is_gone() {
+        let _turn = crate::store::registry::tests::serial();
+        let mut menu = FakeMenu::new();
+        menu.phase(PHASE_LAST + 1);
+        menu.cursor(3);
+
+        unsafe { pull_left(Selection::Played, 3) };
+
+        assert_eq!(menu.0[OFFSET_CURSOR / 4], 3);
     }
 
     /// Every phase in which the state machine keeps a slot number for later:
