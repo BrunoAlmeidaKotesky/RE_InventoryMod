@@ -195,6 +195,7 @@ pub fn run(ini: PathBuf, debug_keys: bool) {
         // selection is live is checked whenever it moves, not only after a
         // scroll of ours, and pulled the way the up-move would have.
         let active = active_selection();
+        let before = last_active;
         if active != last_active {
             last_active = active;
             if let Some((target, _)) = active {
@@ -205,7 +206,7 @@ pub fn run(ini: PathBuf, debug_keys: bool) {
         let down = holding_down(&controller, &mut pad_seen);
 
         if down && !down_was_down && !returning {
-            try_edge_scroll(cursor);
+            try_edge_scroll(before);
         }
 
         down_was_down = down;
@@ -410,31 +411,35 @@ fn rewind(target: Target) -> bool {
     }
 }
 
+/// Whether a press of "down" is against the bottom row of `target`, and not
+/// the press that brings the selection there.
+///
+/// `before` is the selection as of the look before this one. Where it is now
+/// will not do: the game moves its cursor in the frame of the press, the key
+/// is seen here up to a poll later, and the press that arrived at the bottom
+/// row scrolled as well. The row that slid by was one the player never saw
+/// under the selection.
+fn against_the_bottom(before: Option<(Target, i32)>, target: Target) -> bool {
+    let bottom_row = BAG_SIZE as i32 - panel::COLUMNS;
+    before.is_some_and(|(was_in, cursor)| was_in == target && cursor >= bottom_row)
+}
+
 /// Scrolls when the selection is pressed against the bottom row.
 ///
-/// Which half the selection is in decides which cursor to read: in the
+/// Which half the selection is in decides which cursor counts: in the
 /// partner's half the game keeps a separate one, and the played half's
 /// freezes at its last value; reading the frozen one here is what once made
-/// pressing down in the box shuffle the bags instead.
+/// pressing down in the box shuffle the bags instead. `active_selection`
+/// answers for the right one.
 ///
 /// Only downwards. Pressing up on the top row already does something in this
 /// game — it moves to the tabs above the panel — and a binding that fights an
 /// existing one is worse than none. Reaching earlier slots is done by carrying
 /// on down, which wraps around at the end.
-fn try_edge_scroll(cursor: Option<i32>) {
+fn try_edge_scroll(before: Option<(Target, i32)>) {
     let Some(target) = scroll_target() else { return };
 
-    let cursor = match target {
-        Target::Box | Target::Partner(_) => panel::partner_cursor(),
-        Target::Bags if panel::phase() == Some(panel::PHASE_SECOND_ITEM) => {
-            panel::second_cursor()
-        }
-        Target::Bags => cursor,
-    };
-
-    let Some(cursor) = cursor else { return };
-
-    if cursor < BAG_SIZE as i32 - panel::COLUMNS {
+    if !against_the_bottom(before, target) {
         return;
     }
 
@@ -607,4 +612,30 @@ fn scroll_or_wrap() {
 fn toggle_box() {
     crate::feature::item_box::open_from_key();
     panel::request_redraw();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_press_that_arrives_at_the_bottom_row_does_not_scroll() {
+        // Seen from the middle row: the game may already have moved it.
+        for cursor in 0..4 {
+            assert!(!against_the_bottom(Some((Target::Bags, cursor)), Target::Bags), "slot {cursor}");
+        }
+        for cursor in [4, 5] {
+            assert!(against_the_bottom(Some((Target::Bags, cursor)), Target::Bags), "slot {cursor}");
+        }
+    }
+
+    #[test]
+    fn the_bottom_row_of_one_panel_is_not_that_of_another() {
+        let bottom = Some((Target::Bags, 4));
+
+        assert!(!against_the_bottom(bottom, Target::Box));
+        assert!(!against_the_bottom(Some((Target::Box, 5)), Target::Partner(0x60)));
+        assert!(!against_the_bottom(None, Target::Bags));
+        assert!(against_the_bottom(Some((Target::Box, 5)), Target::Box));
+    }
 }
