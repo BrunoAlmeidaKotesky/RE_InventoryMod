@@ -112,14 +112,41 @@ game itself leaves the bag in an inconsistent state partway through an exchange.
 
 ## Save data
 
-Extra slots and box contents have to persist, which means extending the save
-file. The mod writes its own section with its own magic marker.
+Extra slots and box contents have to persist. The first plan was to extend the
+save file; what shipped writes a file of its own beside the executable,
+`re0inv_saves.bin`, and never touches the game's.
 
-Two consequences that need deciding before any of it ships:
+Each of the game's slots has a record there: both whole inventories, where the
+six the game saved sit in each, and the box. The two files can disagree, and a
+disagreement must never cost anything:
 
-- Uninstalling the mod while items sit in the extra slots loses them.
-- The format is deliberately not compatible with any other mod's, so contents do
-  not migrate from one to the other without an explicit importer.
+- Before the game saves its two bags, the mod makes them hold the same six the
+  record describes.
+- On load the record is compared with the six in the save, which are already in
+  memory by then. The same six: the record is used. Nearly the same: the two
+  are put together and everything either of them holds is kept. Six of another
+  save: the bags stay as the game saved them.
+- The box of the slot always comes back; there is nothing in the save to
+  compare it with.
+
+Uninstalling the mod while items sit in the extra slots leaves them in that
+file, out of the game's reach. The format is not compatible with any other
+mod's, so nothing migrates from one to the other.
+
+## An item that is gone
+
+Fixing a loss does not bring back what earlier versions lost, and a save
+without the hookshot, or without the key of a door still locked, cannot be
+finished. The game's own save has the answer: it remembers every item ever
+picked up, and what each was used for (`docs/game-internals.md`, "What the
+world remembers"). An item of the story that was picked up, has not done its
+job, and is with neither character, not in the box and on no floor was lost.
+`feature::recovery` has the list, with the flag that says each is no longer
+needed, and gives back what is missing.
+
+It only acts while the player walks around in control, on the game's own
+thread and between two frames (`hook::frame`, `game::play`), and only after
+several looks in a row agree.
 
 ## Credits
 

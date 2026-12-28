@@ -7,10 +7,9 @@ changelog; this file only holds the next entry until it is published:
 After publishing, replace everything below with the next version's notes.
 -->
 
-The item box now looks and moves like a box: it has its own title and slot
-counter, and the arrows walk into it and back. Reloading, and a few counts
-the game makes, now see the whole inventory instead of the six slots on
-screen.
+Fixes every way I found for items to go missing, and brings back the ones the
+story needs if an earlier version lost them. If you play with more than six
+slots or with the item box, please update.
 
 Quality-of-life improvements for **Resident Evil 0 HD Remaster** (Steam), as a
 32-bit ASI plugin. Each one also ships on its own — **download one package
@@ -22,7 +21,7 @@ only**, they replace each other.
 | **RE0-InventoryExpansion** | 12 inventory slots per character instead of 6 |
 | **RE0-ItemBox** | An item box at every typewriter |
 | **RE0-DoorSkip** | Door transitions cut to well under a second |
-| **RE0-SaveAnywhere** | A key that opens the save screen anywhere, no ink ribbon |
+| **RE0-SaveAnywhere** | A key that opens the save screen anywhere, no ink ribbon needed |
 
 ## Install
 
@@ -34,65 +33,77 @@ loads the mod. If another mod already put one there, keep either.
 No tool to run, no game files replaced. Installing over an earlier version is
 the same copy; your `re0inv_saves.bin` stays as it is.
 
-## Changed since v1.0.2
+## Changed since v1.5.0
 
-- **The box says it is the box.** With the box open, the left side used to
-  show the partner's portrait and health, and it was easy to take it for the
-  partner's inventory. It now shows the title ITEM BOX and a counter such as
-  `7-12 / 24`: the slots on screen, out of how many the box has.
-- **A counter for your own inventory.** With more than six slots, a small
-  `1-6 / 12` next to your panel follows the scrolling.
-- **Arrows into the box and back.** With the box open, press left from the
-  left column of your inventory and the cursor walks into the box; confirm
-  on a slot there and the two swap. Start from an empty slot of yours to
-  take something out. Press right on the box's right edge, or cancel, to
-  walk back. The Exchange command still does the same thing. While the box
-  is open, left no longer goes to the Personal item; it is back as soon as
-  the inventory is closed.
-- **Reloading finds ammunition on the other page.** With the weapon on one
-  page of the inventory and its ammunition on another, the game said there
-  was nothing to reload with. It now reloads from wherever the ammunition
-  is.
-- **Leech Hunter counts every charm.** The running total, and the check for
-  having found all hundred, only counted the charms in the six slots on
-  screen.
-- **A partner handed a handgun by the story gets it** even when that handgun
-  is on the other page of their inventory.
+- **Leaving an item puts down the one you chose.** With the item on another
+  page than your weapon, the game could put down whatever sat at the same
+  place on the weapon's page instead: a hookshot, a handgun.
+- **The item you act on is the one in the picture.** Scrolling to look for the
+  second item of a Combine and then going back left the pictures of one page
+  over the items of another, so "Leave" or "Exchange" took an item you were not
+  pointing at.
+- **Your weapon stays in your hands.** Picking up an item after a look at
+  "Use", or putting an item where a puzzle wants it, left the character empty
+  handed if the weapon was on another page.
+- **Loading a save keeps everything.** With one character alone, a save made
+  right after shooting, reloading or combining could come back without the
+  extra slots and with an empty item box. Saves that were already made that
+  way now load in full.
+- **Story items that went missing come back.** If you have had the hookshot,
+  a key, a tablet or a gun there is only one of, still need it, and it is
+  nowhere to be found, it returns after some seconds of walking around: to
+  your inventory, or to the item box if there is no room. What you left on a
+  floor stays there, and what the story already used does not come back.
+  `RecoverItems=0` in `re0inv.ini` turns it off.
+- **Storing a rifle no longer closes the game.** Exchanging a two-slot item
+  for the last free slot of a page crashed it. The mod now makes room on that
+  page first, and if there is none the game says so.
+- **The item box no longer closes by itself** when the cursor goes past the
+  edge of the panel. It was rare.
+- **The slot counter is there every time you open the inventory**, and so is
+  the box's title. They used to stay hidden after the first visit until you
+  scrolled. The counter no longer covers Examine, Files or the picture of an
+  item you are picking up.
+- **Down scrolls only from the bottom row.** The press that brought you to the
+  bottom row usually scrolled too, and a row went by unseen.
+- **With the box switched off, what is in it follows your game** when you save
+  to another slot.
 
-Known and harmless: mixing a Molotov cocktail while your pile of them is on
-the other page starts a second pile instead of adding to the first. Nothing
-is lost.
-
-Played together with Fusion Fix for this release: box, inventory, doors and
-saving all behaved. The note from v1.0.2 still holds: keep only one of the
-two door skips switched on.
+About ink ribbons: F5 works without one, but if you carry any the game takes
+one after the save, as it does at a typewriter. The readme used to say
+otherwise.
 
 ## Technical
 
-- Reload: detours over `0x004DB1D0` (is there ammunition for the equipped
-  weapon) and `0x004DB6B0` (load it). Each lets the game answer first; if it
-  finds nothing among the six, the weapon's row is held in place, the rest
-  of the window is slid to each position that shows the ammunition named by
-  the table at `0x00CC6918`, and the game is asked again.
-- Counts: detours over `0x005AF2C0` and `0x004DD6A0`. The game's own sum of
-  the six is kept and the piles outside the window are added, respecting the
-  game's own early zero (`+0x1030` of the character not positive).
-- Partner handgun: before `0x0057F5A0` walks the partner's six for item 3,
-  then 4, the window is moved onto the one it would choose.
-- Box screen: the partner's portrait and condition widgets (`+0x40C`,
-  `+0x414` of the menu) are hidden through the game's own `0x00880D30`, and
-  three `cGUIObjText` nodes are made with the game's factory `0x0089AA70`
-  under the same parent, so the text is drawn by the game in its own font.
-- Arrows: three patches in the menu's state machine `0x005E1D10`. Left in
-  the browsing phase (`0x005E2158`) jumps to the Exchange command's own
-  handler `0x005E3A48`; cancelling (`0x005E50F7`) and right on the box's
-  right edge (`0x005E3E1A`) leave the way a finished exchange does
-  (`0x005DC270`, phase 2) instead of returning to a submenu that was never
-  opened. Entered through the submenu, nothing changes.
-- Every routine of the game that walks the six slots was listed and
-  classified; the table is in `docs/game-internals.md`. The stubs of the two
-  counts and of the partner's handgun are exercised in the test suite, since
-  none of the three has been seen firing in a played session yet.
+- Leave: phase 9 of the item screen (`0x005E4953`) is the question "leave this
+  item here?", not the screen closing. The window went back to the equipped
+  weapon while it was up, and phase 10 put down the slot number the screen had
+  kept. Every phase from 2 on now holds the window still.
+- Pictures: the panel is only drawn when `0x005E7240` runs, while the name of
+  an item and every action come live from the bag. The mod notes which slots
+  were on the panel at the last draw and has it drawn again when they are not
+  the ones in view.
+- Weapon in hand: only "Exit" puts the phase of the item list back to zero
+  (`0x005E364E`). After any other way out the mod took the inventory for open,
+  and the game, asking for the equipped weapon as it closed (`0x005D7FA0`), was
+  told there was none. The mod now goes by the screen, the reason for closing
+  and whether the screen is on show.
+- Save: the game copies its own two bags into the slot (`0x004DDDD0`) after
+  the mod is told of the save, and they held what the last accessor call had
+  left. They are published again at that moment.
+- Load: the slot is already in memory when the mod is told of the load, so the
+  record is compared with the saved six on the spot. An exact match is used, a
+  near one is merged with nothing dropped, and one of another save is left
+  alone. The box no longer depends on the bags matching.
+- Recovery: the game's table of objects (`[0xDCC010]`) says which items were
+  ever picked up and which lie somewhere, and the story flags (`[0xDCC014]`)
+  what each was used for. The list has 51 items, checked against the scripts
+  of every room. It only acts while the player is in control, between two
+  frames, and after five looks in a row agree.
+- Exchange: `count_empty` answers the exchange handler (`0x005E41F7`,
+  `0x005E4204`) for the page in view, which is where the game swaps and tidies
+  the bag, instead of the emptiest page of the store.
+- The facts behind all of these are in `docs/game-internals.md`.
 
 ## Before you play
 

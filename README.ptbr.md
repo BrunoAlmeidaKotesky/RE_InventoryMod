@@ -13,10 +13,10 @@ todos ou só o que você quiser.
   jogos da série.
 - **Portas instantâneas**: tira a animação de porta entre as salas.
 - **Salvar em qualquer lugar**: uma tecla abre a tela de save onde você
-  estiver, sem máquina de escrever e sem fita.
+  estiver, sem precisar de máquina de escrever nem de fita.
 
 O mod também guarda backups do seu save sozinho, para dar para recuperar um
-item perdido.
+item perdido. E se sumir algo que a história precisa, ele percebe e devolve.
 
 Nada na pasta do jogo é substituído. Os slots extras e o baú ficam salvos
 num arquivo separado ao lado do jogo (`re0inv_saves.bin`) e os saves do jogo
@@ -76,10 +76,19 @@ enquanto o resto rola, então o segundo item pode estar em qualquer página.
 **Salvar em qualquer lugar.** Aperte F5, ou clique os dois analógicos do
 controle ao mesmo tempo, e a tela de save do próprio jogo abre. Só responde
 enquanto você está andando com o controle do personagem: não durante porta,
-mensagem ou inventário. Não gasta fita. `SaveAnywhere=0` no `re0inv.ini`
-desliga, e `SaveKey` troca a tecla. O jogo só
-tem nome para sala com máquina de escrever, então a entrada na lista de saves
-leva o nome da sala de save em que você está, ou da última por onde passou.
+mensagem ou inventário. Funciona sem fita; se você tiver uma, o jogo gasta
+depois de salvar, como na máquina de escrever. `SaveAnywhere=0` no
+`re0inv.ini` desliga, e `SaveKey` troca a tecla. O jogo só tem nome para sala
+com máquina de escrever, então a entrada na lista de saves leva o nome da sala
+de save em que você está, ou da última por onde passou.
+
+**Item da história perdido.** O hookshot, as chaves, as placas, as armas que
+só existem uma: se você já pegou, ainda precisa e ele não está em lugar nenhum
+(ninguém carrega, não está no baú nem no chão), ele volta depois de alguns
+segundos andando. Vai para quem você está jogando, ou para o baú se não
+houver espaço, ou para o parceiro. O que você deixou em algum lugar continua
+lá, e o que a história já usou não volta. `RecoverItems=0` desliga. Vem no
+bundle e nos pacotes de inventário e de baú.
 
 **Configurações** ficam no `re0inv.ini`. Cada opção tem um comentário do
 lado. `Mod=0` desliga tudo sem desinstalar.
@@ -95,8 +104,11 @@ não tem exceção por arquivo; o mod só carrega com ele desligado (Segurança 
 Windows > Controle de aplicativos e do navegador > Smart App Control). Essa
 decisão é sua, o mod não tem como contornar.
 
-**Itens somem ao recarregar:** confira se `scripts\re0box.asi` não está na
-pasta do jogo. Os dois mods não funcionam juntos.
+**Itens somem:** primeiro atualize para a 1.5.1 ou mais nova. As versões
+antigas podiam perder itens ao carregar um save ou ao largar um no chão. Um
+save que já perdeu algo que a história precisa recebe de volta. Se continuar
+acontecendo, confira se `scripts\re0box.asi` não está na pasta do jogo; os
+dois mods não funcionam juntos.
 
 Se o jogo travar, não feche na hora. Dê uns 15 segundos: o mod percebe o
 travamento e grava `re0inv_hang.dmp` e `re0inv_hang.txt` ao lado do jogo.
@@ -110,7 +122,7 @@ O mod guarda cópias do seu save em `re0inv_backups`, dentro da pasta do jogo:
 uma de quando o jogo foi aberto e uma depois de cada save, as dez últimas por
 padrão. Cada uma é uma pasta com data e hora no nome e dois arquivos dentro.
 
-Se um item sumir:
+O que a história precisa volta sozinho. Para qualquer outra coisa que sumir:
 
 1. Feche o jogo.
 2. Escolha a pasta de antes de ele sumir.
@@ -154,7 +166,7 @@ rustup target add i686-pc-windows-gnu
 tools\build.ps1
 ```
 
-O `tools\release.ps1` gera os quatro zips. As anotações sobre o interior do
+O `tools\release.ps1` gera os zips. As anotações sobre o interior do
 jogo (endereços, estruturas, o que a engenharia reversa achou) estão em
 [docs/](docs/).
 
