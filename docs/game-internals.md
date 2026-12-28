@@ -1361,5 +1361,16 @@ named sequences. `0x005F0030(menu, widget, bool)` is the screen's own wrapper
 for the first; with no partner, `0x005E7C30` uses it to hide
 `Null_partner_window` and the partner's condition (`0x005E7DB9`).
 
+Bit 3 of the same word is needed too, and does not last from one visit to the
+next. Watched on 2026-12-28 with the nodes of a running game read once a
+millisecond: closing the screen changes nothing; in the frame that opens it,
+before the phase leaves 0, every node loses the bit (`0x1B` to `0x13`), and
+two frames later the layout's own nodes have it back. A node added by hand
+does not get it back, and whoever added it has to set it again.
+
+`[menu+0x290]` tells what the middle of the screen shows: 0 the item list, 1
+Examine, 2 taking an item, 4 Files. The map is another screen: 6, then 7,
+while this one fades out.
+
 The labels on the screen ("Partner", "Equipped") are textures
 (`sub_text00_<lang>`), not text.

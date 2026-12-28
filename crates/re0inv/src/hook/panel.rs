@@ -198,9 +198,9 @@ pub const PHASE_SECOND_ITEM: i32 = 11;
 
 /// Which of the menu's screens is running, `menu+0x290`, dispatched through
 /// the table at `0x5DCD90` (`0x005DCB60`): 0 the item list, whose own state is
-/// the phase above; 1 Examine; 2 taking an item; 6 waits for the fade before
-/// closing. An action writes it for the next frame, which is why it was taken
-/// for a one-frame transition once.
+/// the phase above; 1 Examine; 2 taking an item; 4 Files; 6 waits for the fade
+/// before closing. An action writes it for the next frame, which is why it was
+/// taken for a one-frame transition once.
 const OFFSET_SCREEN: usize = 0x290;
 
 /// Why the screen is closing, `menu+0x2AC`: 1, 2 or 3, zero otherwise. Kept in
@@ -468,8 +468,16 @@ fn page_text(position: usize, capacity: usize) -> String {
     format!("{}-{} / {}", position + 1, last, capacity)
 }
 
+/// Whether the middle of the screen is the item list's, where the counter of
+/// the played bag goes. The screens between it and the ones that only wait for
+/// a fade put something of their own there: Examine and taking an item a
+/// picture, Files a page of names.
+fn list_has_the_middle(screen: Option<i32>) -> bool {
+    !matches!(screen, Some(1..=5))
+}
+
 /// What each line should say right now; empty for a line that is not shown.
-fn wanted_lines() -> [String; 3] {
+fn wanted_lines(menu: usize) -> [String; 3] {
     let mut lines = [String::new(), String::new(), String::new()];
 
     if crate::feature::item_box::is_open() {
@@ -477,6 +485,10 @@ fn wanted_lines() -> [String; 3] {
         if let Some((position, capacity, _)) = crate::feature::item_box::state() {
             lines[BOX_PAGE] = page_text(position, capacity);
         }
+    }
+
+    if !list_has_the_middle(crate::debug::memory::read_i32(menu + OFFSET_SCREEN)) {
+        return lines;
     }
 
     // Only when there is something to scroll: with six slots the line would
@@ -537,19 +549,34 @@ unsafe fn update_lines(menu: usize) {
         }
     }
 
-    let wanted = wanted_lines();
+    say(&mut lines, wanted_lines(menu));
+}
 
+/// Writes the lines that changed and turns each one on or off.
+///
+/// On or off is seen to every time, not only when the words change. As the
+/// screen opens the game takes the active bit from everything in it and gives
+/// it back to its own widgets alone, so a line that read the same as on the
+/// last visit stayed dark until something scrolled: the counter, and the
+/// box's title.
+///
+/// # Safety
+/// As `update_lines`.
+unsafe fn say(lines: &mut Lines, wanted: [String; 3]) {
     for (line, text) in wanted.into_iter().enumerate() {
         let node = lines.nodes[line];
-        if !crate::hook::label::is_node(node) || text == lines.said[line] {
+        if !crate::hook::label::is_node(node) {
             continue;
         }
 
-        if !text.is_empty() {
-            crate::hook::label::set_text(node, &text);
+        let shown = !text.is_empty();
+        if text != lines.said[line] {
+            if shown {
+                crate::hook::label::set_text(node, &text);
+            }
+            lines.said[line] = text;
         }
-        crate::hook::label::show(node, !text.is_empty());
-        lines.said[line] = text;
+        crate::hook::label::show(node, shown);
     }
 }
 
@@ -1076,5 +1103,60 @@ pub(crate) mod tests {
         menu.cursor(782_761_984);
         assert_eq!(phase(), None);
         assert_eq!(super::menu(), None);
+    }
+
+    /// Three stand-ins for text nodes, and lines that hang on them.
+    fn three_nodes(flags: u32) -> ([Box<[u32; 0x60]>; 3], Lines) {
+        let mut nodes = [(); 3].map(|()| Box::new([0u32; 0x60]));
+        for node in &mut nodes {
+            // Any address inside the game's image passes for a vtable.
+            node[0] = 0x00D2_6678;
+            node[0x54 / 4] = flags;
+        }
+
+        let lines = Lines {
+            menu: 0,
+            nodes: nodes.each_mut().map(|node| node.as_mut_ptr() as usize),
+            failed: false,
+            said: [String::new(), String::new(), "7-12 / 12".to_string()],
+            spots: DEFAULT_SPOTS,
+            file_seen: None,
+        };
+        (nodes, lines)
+    }
+
+    /// The flags the game left on the counter after closing and opening the
+    /// inventory on the same page, read in a running game: drawn, not active.
+    #[test]
+    fn a_counter_that_reads_the_same_lights_up_when_the_screen_opens_again() {
+        const DRAWN: u32 = 0x1;
+        const ACTIVE: u32 = 0x8;
+        let (_nodes, mut lines) = three_nodes(0x0081_0013);
+        let flags = |lines: &Lines, line: usize| {
+            crate::debug::memory::read_i32(lines.nodes[line] + 0x54).unwrap() as u32
+        };
+
+        let same = lines.said.clone();
+        // Safety: the nodes above stand in for the game's.
+        unsafe { say(&mut lines, same) };
+        assert_eq!(flags(&lines, BAG_PAGE) & (DRAWN | ACTIVE), DRAWN | ACTIVE);
+        assert_eq!(flags(&lines, TITLE) & DRAWN, 0, "a line with nothing to say stays off");
+
+        // Safety: as above.
+        unsafe { say(&mut lines, Default::default()) };
+        assert_eq!(flags(&lines, BAG_PAGE) & DRAWN, 0);
+        assert!(lines.said[BAG_PAGE].is_empty(), "so coming back writes it again");
+    }
+
+    #[test]
+    fn the_counter_leaves_the_middle_to_the_screens_that_use_it() {
+        let (list, examine, taking, files, fading) = (0, 1, 2, 4, 6);
+
+        for screen in [examine, taking, files] {
+            assert!(!list_has_the_middle(Some(screen)), "screen {screen}");
+        }
+        for screen in [Some(list), Some(fading), None] {
+            assert!(list_has_the_middle(screen), "screen {screen:?}");
+        }
     }
 }
