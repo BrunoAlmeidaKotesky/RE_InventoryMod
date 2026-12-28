@@ -621,8 +621,8 @@ From the routine that writes a slot (`0x006136D0`) and the one that reads it
 | `+0x08` | inline | whether the byte at `[0xDCBE9C]+0x60` is non-zero |
 | `+0x09` | inline | byte from `[0xDCC06C]+0x40` |
 | `+0x0C` | `0x0059D4A0` / `0x0059D400` | state object `[0xDCBE9C]`: `+0x2C..+0x4F`, `+0x64`, `+0x68` |
-| `+0x38` | `0x0059BA30` / `0x0059B9A0` | manager at `[0xDCC014]` |
-| `+0x154` | `0x004115D0` / `0x004103E0` | manager at `[0xDCC010]` |
+| `+0x38` | `0x0059BA30` / `0x0059B9A0` | the story flags, `0x11C` bytes from `[0xDCC014]+0x20` |
+| `+0x154` | `0x004115D0` / `0x004103E0` | the table of objects at `[0xDCC010]`; see "What the world remembers" |
 | `+0x1C78C` | `0x004DDDD0` / `0x004DDCE0` | the inventory, `[0xDCBF44]` |
 | `+0x1C808` | `0x004ECBB0` / `0x004ECA20` | the character holder, `[0xDCBF3C]`, 28 bytes |
 | `+0x1C824` | `0x00404340` / `0x00403430` | manager at `[0xDCBF38]` |
@@ -636,7 +636,29 @@ the bag in memory is 64 — the field in front of the array is not stored.
 
 Loading writes the bags straight into the inventory object (`0x004DDCE0`),
 without going through a bag accessor. This mod sees that as its mirror of the
-game's bag no longer matching.
+game's bag no longer matching. `0x006127D0` has two callers: `0x00612F83`, the
+sweep over all twenty slots when the game reads its save file, and
+`0x00612FC5`, the slot the player chose. The slot is already in memory when it
+starts, in the file image, so a record beside it can be compared with the six
+before they are copied anywhere.
+
+Saving copies the same two bags out of the inventory object (`0x004DDDD0`,
+called at `0x006138D6`), again without an accessor. What the game wrote into a
+bag after it was handed one is in the save only if somebody copies it there: a
+shot takes a round out (`0x004DB9C0`), a reload and a Combine tidy the six up.
+Up to v1.5.0 the mod brought the game's own bags up to date on accessor calls
+alone, and with one character alone there may be none between the last shot and
+a save made on the spot. The save then held one version of the six and the
+side file another, the two did not match on load, and everything outside the
+window was dropped, the box with it. The six now go into the game's own bags
+as the save routine starts.
+
+The ribbon a save costs is not in that save. It is written with the ribbon
+still in the bag, and the session that goes on takes it afterwards
+(`0x0060BAF9` finds it, `0x0060BB30` removes it). A session that begins by
+loading such a save takes it right after the load, before the player sees the
+room: `0x0060F1B2` asks for the bag, `0x0060F1B9` searches it, `0x0060F1F6`
+asks again and `0x0060F1FD` removes one.
 
 The character holder's 28 bytes do not say whether a partner is in the party:
 `0x004ECA20` restores five plain fields and one character's two values. Where
@@ -791,6 +813,81 @@ typewriter holds room 4 for the played character and label 1; one made in the
 Observation Room holds room 89 and label 4. A slot keeps each character's
 room as the two words 20 bytes before the first bag.
 
+## What the world remembers
+
+Read on 2026-12-28, to tell an item that was used from one that was lost. All
+of it is in the save.
+
+### Objects
+
+`[0xDCC010]+0x28` is a table of `0x4E8` entries of `0x5C` bytes: everything
+that stands in a room and has to be found the same way later.
+
+| Offset | |
+|---|---|
+| `+0x04` | the room, `-1` for an entry not in use |
+| `+0x0C` | what it is: `0x71` an item lying there, `0x78` one a script hands over, 0 an item that was picked up |
+| `+0x10` | the item's id |
+| `+0x14` | a 16-bit event: if not zero, the item is only there once flag 786 + this is set (`0x0057DA5E`, `0x0057DA66`) |
+| `+0x20` | how many |
+| `+0x41` | 1 once an item handed over by a script was taken |
+
+A new game fills it from one of the game's placement tables, by difficulty.
+`+0x24FAC` of the manager is how many entries that made, `-1` before the first
+game of the session; an item the player puts down gets an entry after those.
+
+Taking an item writes 0 to the kind of an entry the game started with
+(`0x004DE730`; the comparison with the count is `cmp esi, eax`, the write
+`mov [eax+4], 0` at `0x004DE816`) and gives back an entry made for a dropped
+one (`0x00412060`). A script's item gets its byte set at `0x005E6B2C` and
+`0x005E6B60`. Nothing else writes either, so the first entries are a record of
+every item ever picked up.
+
+Two things to know when reading it. Some items have both a lying entry and a
+script's in the same room, and taking one marks only the one that was in
+sight. And there is a second Dial (118) in room 134 that nobody can pick up:
+the scene the player walks into there deletes it.
+
+### Flags
+
+`[0xDCC014]+0x20`, one bit each: flag n is bit `n % 8` of byte `n / 8`
+(`0x0059B8D0` reads one, `0x0059BD50` sets one). The scripts write them as
+`fG.I`, which is `G * 256 + I`; `SetEnemyFlag f0.N` is flag 786 + N. What was
+sent up in a dumbwaiter is kept here too, as sixteen flags read as a number:
+the item's id, from flag 288 on the train and from 432 in the laboratory.
+
+A key is only offered for discarding once every door on its own list is open:
+`key_check` (`0x00579610`) answers 0 when every flag of that list is on.
+
+### What is being played
+
+`[0xDCBE9C]+0x5C`: 0 the story, 1 Leech Hunter, 2 the other. `+0x34` beside it
+is the difficulty, which is easy to take for it. `0x00A885B0` answers `ecx +
+0x50` and its callers compare `[eax+0xC]` with 1; the way to the title screen
+puts it back to 0 (`0x0040534C`).
+
+A new story always starts with the same two bags (`0x004DDA30`): Rebecca's
+handgun with 15, 30 rounds and item 123; Billy's with 15, a knife, 15 rounds
+and the lighter, item 105. `0x004DD880` then adds what a finished game
+unlocked, and nothing else.
+
+### The wreck of the train
+
+The train is rooms 0 to `0x11`. When it is wrecked, `0x0057D8B0` goes over
+those (`cmp edi, 0x11` at `0x0057DB6A`), keeps the ten best things left lying
+in them, by a list of ids at `0xCD76C8` that begins with the hookshot, and
+frees the rest.
+
+### Holding the player still
+
+Scripts stop the player with two bits at `[0xDCBE9C]+0x50`, which none of the
+tests under "Opening the save screen" looks at. Bit 0 is `anim_stop`
+(`0x0057A34D`) and `CharPause` (`0x0056C7E2`), cleared at `0x0057A3FD` and
+`0x0056C862`. Bit 1 is `PlayerPause` (`0x0056C64D`), `EventPhaseIn`
+(`0x0056CC82`) and `Demo_Start` (`0x00571C9A`), cleared by `PlayerContinue`
+(`0x0056C72D`). A script that takes an item away and plays the scene of its
+use holds the player for all of it.
+
 ## Partner-half navigation (inventory phase 7)
 
 The inventory state machine at `0x005E1D10` dispatches on `menu+0x294`. Phase 7
@@ -895,6 +992,29 @@ The two-slot request is recognised by its return address, `0x004DB56D` or
 `0x004DB097`. The single-slot requests come from `0x004DB0BC` and from the
 inventory screen at `0x005DA0D8`.
 
+### Taking an item away
+
+`0x004DB910(id, count)` looks the item up itself, through `find_item`, then
+decrements the slot (`0x004DC3E0`) and runs `organize`, with no accessor call
+in between. Whatever position the search left the window at is still the one
+when the count changes, so an item on another page is taken from the right
+slot.
+
+### When the six are tidied
+
+`organize` (`0x004DA9D0`) clears what should not be there (fillers, ids with
+nothing left of them), lays the two-slot items first and the single ones after
+them. It writes the second half of a pair as id 180 with a count of **1**
+(`0x004DAD3C`, `0x004DAD5C`); the mod once wrote 0, and every tidying changed
+six that nobody had touched.
+
+`0x004DC710` does both bags, and only five places call it: the three ways the
+item screen opens (`0x005D75B2`, `0x005D7639`, `0x005D770B`), the exchange
+(`0x004DE0AD`) and the ammunition split (`0x005E46BE`). Closing the screen
+tidies nothing. The rest of the callers of `organize` do one bag right after
+changing it: `add_item`, clearing a slot (`0x004DB270`), the removal above, the
+reload, the shot and the routines of Combine.
+
 ### Reading a crash without a debugger
 
 `tools/mdmp.ps1` reads a Windows minidump (`%LOCALAPPDATA%\CrashDumps`):
@@ -961,6 +1081,13 @@ the cursors and closes. The phase keeps its value while another screen runs:
 Examine runs with phase 6. `+0x2AC` says why the screen is closing (1, 2 or 3)
 and is zero otherwise.
 
+The three cursors leave the six for an instant. A press that goes past the
+end writes the step first and wraps it after: `+0x2B4` at `0x005E2185` (`dec`),
+`0x005E22BF` (`add 2`) and `0x005E22E9` (`inc`), `+0x2BC` at `0x005E3C76`,
+`0x005E3D32`, `0x005E3E5F` and `0x005E3EBB`. Another thread can read -1, 6 or
+7 there with nothing wrong. The mod took that for a menu that was gone, and
+closed the box under the player.
+
 One more consequence of sliding items under a still selection: the game never
 lets the selection rest on the tail of a two-slot item (its moves pull it onto
 the head at `0x005E2066` and note the column in `+0x2C4`), and examining the
@@ -1001,8 +1128,33 @@ answers every other caller about the six slots in view.
 
 `count_empty` likewise packs the store to make a pair fit only when asked by
 `add_item`'s two-slot path, return addresses `0x004DB561` and `0x004DB08B`.
-Its two menu callers, `0x005E41F7` and `0x005E4204`, are the exchange size
-checks and never change the store.
+Its other two callers are the exchange.
+
+### Exchanging two items
+
+The handler is `0x005E3FC0` to `0x005E4445`. It holds the id chosen on the
+played side in `ebx` (slot `[edi+0x2B4]`), the one on the partner's or the
+box's in `esi` (slot `[edi+0x2BC]`), and their widths at `[esp+0x20]` and
+`[esp+0x18]`. In order:
+
+1. `0x005DCA60` says whether an item may be exchanged at all (message `0x3F`).
+2. `count_empty` for the played bag (`0x005E41F7`), then for the other
+   (`0x005E4204`), less one on a side whose chosen slot is empty. Only when
+   the widths differ, and the side about to receive the two-slot item has
+   nothing left, does it refuse, with message `0xC`.
+3. `0x005DCA30`: ammunition onto its own weapon goes to phase 8, the split.
+4. `0x004DDFC0` swaps the two slots, unequips a weapon that changed hands, and
+   has both bags tidied (`0x004DE0AD`).
+
+So the count has to be about the six in view, because the swap and the tidying
+happen there. Up to v1.5.0 it was the emptiest page of the whole store. A
+hunting gun exchanged for the last free slot of a page passed the count, did
+not fit when the page was tidied, and the assertion closed the game: that was
+the crash on storing the rifle in the box in the Hall. The mod now answers for
+the page in view. When that page lacks only the second slot and another has
+room, one single item of it moves there first, never the one chosen, the
+weapon in hand or half of a pair; `ebx` and `esi` still hold the two ids when
+`count_empty` is entered, which is how it knows what is about to happen.
 
 ### Resting on a tail
 
@@ -1023,6 +1175,27 @@ the up-move pulls onto a head at `0x005E4C99` and sets `+0x2C5`; the
 right-move wraps at `0x005E4E1F`. The shared tail at `0x005E510E` only
 updates widgets: nothing normalises a selection left on a tail, in either
 phase.
+
+## What an item turns into
+
+For telling an item that is gone from one that has become another.
+
+**Examine** (`0x005DADD0`, called at `0x005DE890` and `0x005DEF84`; table
+`0x5DAEAC`, targets `0x5DAE78`): 62 to 75, 65 to 107, 68 to 108, 69 to 109, 70
+to 110, 73 to 111, 74 to 112, 88 to 130, 89 to 131, 103 to 113, 119 to 26, 122
+to 58.
+
+**Combine**, two tables of ids. At `0xCC7688`: 3+26=17, 4+26=19. At
+`0xCC7758`: 57+59=60, 57+61=62, 58+59=61, 58+60=62, 63+105=106, 117+137=71,
+128+139=140, 129+140=95, 130+132=121, 131+133=120. The herbs have their own at
+`0xCC76E8`.
+
+**Use** clears the slot (`0x005E34A5`) unless the item is 104, 106, 114 or 123
+(`0x005E3489` to `0x005E349B`), or 102 or 127 (`0x005E3418` to `0x005E3424`).
+Those two are taken together by event 22 (`0x00582CA0`).
+
+Everything else that leaves a bag for good is taken by a room's script,
+through `item_sub` (`0x00579520`).
 
 ## The script command table and the screen's mode
 
@@ -1135,9 +1308,10 @@ Every routine found that walks the six slots, in the inventory module
 starting items, choosing by `[[0xDCBE9C]+0x5C]` (0, 1 or 2). Its callers are
 `0x00405460` and `0x00406430` (reached by jumps from `0x00405060`),
 `0x0059CF60`, `0x0059DF90`, the constructor `0x004DC600`, and `0x0060F8F0`,
-which the room manager calls only when that mode is 2. Which game mode each
-value is, and whether any of these runs in the middle of a playthrough, has
-not been established.
+which the room manager calls only when that mode is 2. The value is what is
+being played: 0 the story, 1 Leech Hunter, 2 the other (see "What is being
+played"). Every one of these callers sets up a game that is about to begin;
+none runs in the middle of one.
 
 Everything else that takes a bag from an accessor was read and uses one slot,
 by a cursor of the screen (`+0x2B4`, `+0x2B8`, `+0x2BC`), the equipped index
