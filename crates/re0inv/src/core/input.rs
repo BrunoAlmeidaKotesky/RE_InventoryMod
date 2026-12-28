@@ -246,11 +246,6 @@ pub fn run(ini: PathBuf, debug_keys: bool) {
         }
         save_was_down = save;
 
-        // Hands the box its contents from the side file once a bag restore has
-        // vouched for it. Almost always a no-op.
-        #[cfg(any(feature = "expanded", feature = "itembox", feature = "saveanywhere"))]
-        crate::save::settle();
-
         // Makes a backup that was asked for, once its files are ready.
         #[cfg(any(feature = "expanded", feature = "itembox", feature = "saveanywhere"))]
         crate::save::backup::tick();

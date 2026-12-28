@@ -645,10 +645,6 @@ static PENDING: Mutex<Vec<Staged>> = Mutex::new(Vec::new());
 /// session, and something is staged for seconds after a load at most.
 static PENDING_ANY: AtomicBool = AtomicBool::new(false);
 
-/// Set when a staged restore has matched the game's bag since the last load.
-/// The save module reads this to decide the side file belongs to this save.
-static MATCHED: AtomicBool = AtomicBool::new(false);
-
 /// How long a staged restore keeps trying once its bag has been looked at.
 ///
 /// The gap being bridged is the game copying the save into its bags, which
@@ -689,7 +685,6 @@ struct Staged {
 pub fn stage(restores: Vec<Restore>) {
     if let Ok(mut pending) = PENDING.lock() {
         log_info!("{} store(s) staged for restoring after the load.", restores.len());
-        MATCHED.store(false, Ordering::Relaxed);
         *pending = restores
             .into_iter()
             .map(|restore| Staged {
@@ -708,17 +703,7 @@ pub fn discard_staged() {
     if let Ok(mut pending) = PENDING.lock() {
         pending.clear();
         PENDING_ANY.store(false, Ordering::Release);
-        MATCHED.store(false, Ordering::Relaxed);
     }
-}
-
-/// Whether a staged restore has matched the loaded save yet.
-///
-/// This is the signal that the side file describes the save actually loaded.
-/// The box's contents ride on it: they have no bag in the game to be verified
-/// against, so they are trusted exactly as far as the bags that do.
-pub fn restore_matched() -> bool {
-    MATCHED.load(Ordering::Relaxed)
 }
 
 /// Puts a staged store back, if this bag is one that was waiting for it.
@@ -849,7 +834,6 @@ fn apply_staged(entry: &mut Entry, restored: &Bag, bag_changed: bool) -> bool {
             );
         }
 
-        MATCHED.store(true, Ordering::Relaxed);
         applied = true;
     }
 
