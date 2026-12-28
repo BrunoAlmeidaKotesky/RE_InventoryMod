@@ -18,6 +18,8 @@ pub mod doors;
 pub mod item_box;
 #[cfg(feature = "itembox")]
 pub mod menu;
+#[cfg(any(feature = "expanded", feature = "itembox"))]
+pub mod recovery;
 #[cfg(feature = "saveanywhere")]
 pub mod save_anywhere;
 #[cfg(feature = "itembox")]
@@ -49,6 +51,24 @@ pub mod save_anywhere {
     }
 
     pub fn run_if_requested() {}
+}
+
+/// The same for a build that keeps no items of its own and so has none to
+/// give back.
+#[cfg(not(any(feature = "expanded", feature = "itembox")))]
+#[allow(dead_code)] // Which of these are called depends on the other features.
+pub mod recovery {
+    pub fn is_due() -> bool {
+        false
+    }
+
+    pub fn look() {}
+
+    pub fn forget() {}
+
+    pub fn lock_states() -> Vec<(&'static str, &'static str)> {
+        Vec::new()
+    }
 }
 
 /// What the rest of the mod may ask about a box that was not compiled in.
@@ -93,6 +113,10 @@ pub mod item_box {
     }
 
     pub fn set_contents(_items: Vec<Item>) {}
+
+    pub fn deposit(_item: Item) -> bool {
+        false
+    }
 
     #[cfg(test)]
     pub(crate) fn switch_off() {}
@@ -180,6 +204,11 @@ pub unsafe fn install_all(#[cfg_attr(not(any(feature = "itembox", feature = "doo
     #[cfg(not(feature = "doors"))]
     if config.doors.skip {
         log_warn!("SkipDoors=1 in the ini, but this build does not include the door skip.");
+    }
+
+    #[cfg(any(feature = "expanded", feature = "itembox"))]
+    if config.recover_items {
+        recovery::enable(addresses);
     }
 
     #[cfg(feature = "saveanywhere")]

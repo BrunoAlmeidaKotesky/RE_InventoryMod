@@ -270,6 +270,16 @@ pub struct Addresses {
     pub room_phases_run: usize,
     /// The instruction after those three, where a trampoline rejoins it.
     pub room_phases_run_continue: usize,
+    /// Global holding the table of everything placed in the world, 1256
+    /// entries of `0x5C` bytes from `+0x28`. See `game::world`.
+    pub object_table_holder: usize,
+    /// Global holding the story flags, bits from `+0x20` (`0x0059B8D0` reads
+    /// one, `0x0059BD50` sets one).
+    pub story_flags_holder: usize,
+    /// Global holding what is being played, the story or Leech Hunter, at
+    /// `+0x5C` (`0x00A885B0` answers `ecx+0x50`, and its callers compare
+    /// `[eax+0xC]` with 1).
+    pub game_data_holder: usize,
     /// `bool __thiscall(inventory)` - readies the inventory screen. Called
     /// before the phase is set, and answers whether it may be opened at all.
     pub prepare_inventory: usize,
@@ -379,6 +389,9 @@ const JAN_2025: Addresses = Addresses {
     prompt_guards: [0x00DC_BEB0, 0x00DC_BEB8, 0x00DC_BEA0, 0x00DC_BEBC, 0x00DC_BEA4],
     room_phases_run: 0x0060_A230,
     room_phases_run_continue: 0x0060_A236,
+    object_table_holder: 0x00DC_C010,
+    story_flags_holder: 0x00DC_C014,
+    game_data_holder: 0x00DC_BE9C,
     prepare_inventory: 0x005D_7550,
     inventory_holder: 0x00DC_EBD0,
 

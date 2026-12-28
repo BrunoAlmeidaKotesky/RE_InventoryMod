@@ -9,7 +9,7 @@
 //! different rows, and would let a two-slot item straddle the window edge in a
 //! way the game cannot draw.
 
-use crate::game::inventory::{Bag, Item, BAG_SIZE};
+use crate::game::inventory::{is_two_slot, Bag, Item, BAG_SIZE, SLOT_TWO_FILLER};
 use crate::store::slots::Slots;
 
 /// What the game stores in the equipped index when nothing is equipped.
@@ -362,6 +362,56 @@ impl Window {
                 .position(|candidate| *candidate == item)
         });
         self.position = self.position.min(self.max_position());
+    }
+
+    /// Puts `item` wherever the store has room for it, in view or not, and
+    /// says whether it did.
+    ///
+    /// For something that arrives without the game having asked for a slot.
+    /// Everything already there stays where it is, with one exception: a
+    /// two-slot item needs a row to itself, and when the only free slots are
+    /// in different rows, the item beside one of them moves into another.
+    pub fn receive(&mut self, item: Item) -> bool {
+        if !is_two_slot(item.id) {
+            return self
+                .store
+                .first_empty()
+                .is_some_and(|index| self.store.set(index, item));
+        }
+
+        self.free_row().is_some_and(|row| {
+            self.store.set(row, item) && self.store.set(row + 1, Item::filler())
+        })
+    }
+
+    /// The first slot of a row with nothing in it, made by moving one item if
+    /// there is none and one move makes it.
+    ///
+    /// The item moved is never the equipped one, whose slot number the game
+    /// holds, nor half of a pair.
+    fn free_row(&mut self) -> Option<usize> {
+        let free: Vec<usize> = (0..self.store.capacity())
+            .filter(|&index| self.store.get(index).is_some_and(|item| item.is_empty()))
+            .collect();
+
+        if let Some(&row) = free.iter().find(|&&index| index.is_multiple_of(2) && free.contains(&(index + 1))) {
+            return Some(row);
+        }
+
+        // Every free slot shares its row with something now.
+        let beside = free.iter().map(|index| index ^ 1).find(|&index| {
+            self.equipped != Some(index)
+                && self
+                    .store
+                    .get(index)
+                    .is_some_and(|item| !is_two_slot(item.id) && item.id != SLOT_TWO_FILLER)
+        })?;
+        let elsewhere = free.iter().copied().find(|&index| index != beside ^ 1)?;
+
+        let moved = self.store.get(beside)?;
+        self.store.set(elsewhere, moved);
+        self.store.set(beside, Item::EMPTY);
+        Some(beside & !1)
     }
 
     /// Store index currently shown in visible slot `slot`.
@@ -999,5 +1049,98 @@ mod tests {
         assert!(window.keep_equipped_visible());
         assert!(window.visible_slot(1).is_some());
         assert!(!window.keep_equipped_visible());
+    }
+
+    /// What a window holds, one id for each slot.
+    fn ids(window: &Window) -> Vec<i32> {
+        window.store().as_slice().iter().map(|item| item.id).collect()
+    }
+
+    fn window_of(ids: &[i32]) -> Window {
+        let mut window = Window::new(ids.len());
+        for (index, &id) in ids.iter().enumerate() {
+            window.store_mut().set(index, if id == 0 { Item::EMPTY } else { item(id) });
+        }
+        window
+    }
+
+    #[test]
+    fn a_pair_is_received_in_a_free_row_and_nothing_else_moves() {
+        let mut window = window_of(&[31, 0, 32, 33, 34, 35, 0, 0]);
+
+        assert!(window.receive(Item { id: SHOTGUN, count: 7 }));
+        assert_eq!(ids(&window), [31, 0, 32, 33, 34, 35, SHOTGUN, SLOT_TWO_FILLER]);
+        assert_eq!(window.store().get(6), Some(Item { id: SHOTGUN, count: 7 }));
+        assert_eq!(window.store().get(7), Some(Item::filler()));
+        assert_eq!(window.position(), 0);
+        assert!(window.receive(item(HERB)));
+        assert_eq!(ids(&window)[1], HERB);
+        assert!(!window.receive(item(HERB)));
+    }
+
+    /// Two free slots in two rows are room for a pair once one item moves.
+    #[test]
+    fn a_pair_is_received_when_the_free_slots_are_apart() {
+        let mut window = window_of(&[SHOTGUN, SLOT_TWO_FILLER, 31, 0, 32, 33, 0, 34]);
+
+        assert!(window.receive(item(104)));
+        assert_eq!(ids(&window), [SHOTGUN, SLOT_TWO_FILLER, 104, SLOT_TWO_FILLER, 32, 33, 31, 34]);
+        assert!(window.store().is_aligned() && !window.store().is_broken());
+    }
+
+    /// The game holds the equipped weapon by its slot number.
+    #[test]
+    fn the_equipped_item_is_never_the_one_that_moves() {
+        let mut window = window_of(&[31, 0, 32, 33, 0, 34]);
+        window.adopt_equipped(0);
+
+        assert!(window.receive(item(104)));
+        assert_eq!(ids(&window), [31, 34, 32, 33, 104, SLOT_TWO_FILLER]);
+        assert_eq!(window.equipped(), Some(0));
+    }
+
+    /// The game leaves a pair on an odd slot now and then, with a free slot
+    /// on each side of it.
+    #[test]
+    fn half_of_a_pair_is_never_the_one_that_moves() {
+        let mut window = window_of(&[0, SHOTGUN, SLOT_TWO_FILLER, 0, 31, 0]);
+
+        assert!(window.receive(item(104)));
+        assert_eq!(ids(&window), [31, SHOTGUN, SLOT_TWO_FILLER, 0, 104, SLOT_TWO_FILLER]);
+    }
+
+    #[test]
+    fn a_pair_is_refused_without_two_free_slots() {
+        for full in [vec![31, 32, 33, 34, 35, 36], vec![31, 32, 33, 0, 35, 36]] {
+            let mut window = window_of(&full);
+            assert!(!window.receive(item(SHOTGUN)));
+            assert_eq!(ids(&window), full);
+        }
+    }
+
+    /// Whatever the layout, a pair gets in exactly when two slots are free,
+    /// and nothing that was there is gone afterwards.
+    #[test]
+    fn a_pair_fits_whenever_two_slots_are_free() {
+        for layout in 0..3usize.pow(4) {
+            // Four rows, each empty on the right, empty on both, or full.
+            let mut before = Vec::new();
+            let mut rest = layout;
+            for row in 0..4 {
+                let (left, right) = [(30 + row, 0), (0, 0), (30 + row, 40 + row)][rest % 3];
+                before.extend([left, right]);
+                rest /= 3;
+            }
+
+            let mut window = window_of(&before);
+            let room = before.iter().filter(|&&id| id == 0).count() >= 2;
+            assert_eq!(window.receive(item(SHOTGUN)), room, "{before:?}");
+
+            let after = ids(&window);
+            assert!(!window.store().is_broken() && window.store().is_aligned(), "{after:?}");
+            for id in before.iter().filter(|&&id| id != 0) {
+                assert_eq!(after.iter().filter(|&other| other == id).count(), 1, "{before:?} {after:?}");
+            }
+        }
     }
 }

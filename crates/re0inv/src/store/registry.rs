@@ -550,6 +550,46 @@ pub fn snapshot() -> Vec<(usize, usize, Vec<Item>)> {
     stores
 }
 
+/// Everything the two characters carry, as far as anything here can say: the
+/// stores with what the game last wrote into their views, the game's own two
+/// bags inside `owner`, and the records still waiting for a bag to be asked
+/// for. `None` when any of it could not be read.
+///
+/// An item can be in the answer more than once, and one that has just left a
+/// bag may still be. It is for telling whether an item is gone, and there the
+/// mistake that costs nothing is to say it is not.
+pub fn carried(owner: usize) -> Option<Vec<Item>> {
+    let mut carried = Vec::new();
+    let mut all_of = |bag: Bag| {
+        carried.extend(bag.items);
+        carried.push(bag.personal_item);
+    };
+
+    for offset in crate::hook::accessor::BAG_OFFSETS {
+        all_of(read_bag_guarded(owner + offset)?);
+    }
+
+    let registry = REGISTRY.lock().ok()?;
+    registry.entries.iter().for_each(|entry| all_of(entry.read_view()));
+    carried.extend(registry.entries.iter().flat_map(|entry| entry.window.items_out_of_view()));
+    drop(registry);
+
+    let pending = PENDING.lock().ok()?;
+    carried.extend(
+        pending
+            .iter()
+            .filter(|staged| !staged.applied)
+            .flat_map(|staged| staged.restore.items.iter().copied()),
+    );
+
+    Some(carried)
+}
+
+/// Puts `item` in the store behind `view`, if there is room for it.
+pub fn give(view: *const Bag, item: Item) -> bool {
+    with_view(view, |window| window.receive(item)).unwrap_or(false)
+}
+
 /// Adds the records still waiting for a bag nobody has asked about.
 ///
 /// A character who is not in the party has no bag as far as the accessors are

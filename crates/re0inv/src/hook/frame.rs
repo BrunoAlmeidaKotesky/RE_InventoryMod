@@ -85,16 +85,27 @@ pub unsafe extern "C" fn frame_stub() {
 }
 
 extern "C" fn on_frame(phases: usize) {
+    use crate::feature::{recovery, save_anywhere};
+
     // The whole cost on every other frame of the session.
-    if !crate::feature::save_anywhere::is_wanted() {
+    let (looking, saving) = (recovery::is_due(), save_anywhere::is_wanted());
+    if !looking && !saving {
         return;
     }
 
     let outcome = std::panic::catch_unwind(|| {
         // Only the room manager's own stack. The routine has one caller today,
         // but the check costs nothing next to acting on the wrong object.
-        if play::are_the_rooms_phases(phases) {
-            crate::feature::save_anywhere::run_if_requested();
+        if !play::are_the_rooms_phases(phases) {
+            return;
+        }
+
+        // In this order: what is given back is then in the save.
+        if looking {
+            recovery::look();
+        }
+        if saving {
+            save_anywhere::run_if_requested();
         }
     });
 

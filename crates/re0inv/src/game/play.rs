@@ -38,6 +38,15 @@
 //! current one, `+0x18` the one asked for (`-1` when there is none), `+0x1C`
 //! onwards the phases to return to and `+0x3C` how many of those there are.
 //!
+//! # Held still
+//!
+//! The scripts have a way of their own to stop the player, which the six tests
+//! know nothing about: two bits at `[0xDCBE9C]+0x50`. `anim_stop` and
+//! `CharPause` set the first (`0x0057A34D`, `0x0056C7E2`); `PlayerPause`,
+//! `EventPhaseIn` and `Demo_Start` set the second (`0x0056C64D`,
+//! `0x0056CC82`, `0x00571C9A`). A script that takes an item from the player
+//! and then plays the scene of its use holds the player for all of it.
+//!
 //! Everything here is a guarded read of the game's memory. The answer is only
 //! worth something on the game's own thread, where nothing changes between
 //! asking and acting on it.
@@ -69,7 +78,15 @@ const DEPTH_LIMIT: i32 = 3;
 const ROOM_RECORD: usize = 0x20;
 const ROOM_NUMBER: usize = 0xC;
 
+/// The word in the game's data where a script says who may not move.
+#[cfg(any(feature = "expanded", feature = "itembox"))]
+const HELD: usize = 0x50;
+/// Everybody, and the player.
+#[cfg(any(feature = "expanded", feature = "itembox"))]
+const HELD_BITS: i32 = 0b11;
+
 static ROOM_MANAGER: AtomicUsize = AtomicUsize::new(0);
+static GAME_DATA: AtomicUsize = AtomicUsize::new(0);
 static PROMPT_GUARDS: [AtomicUsize; 5] = [
     AtomicUsize::new(0),
     AtomicUsize::new(0),
@@ -81,6 +98,7 @@ static PROMPT_GUARDS: [AtomicUsize; 5] = [
 /// Records where to look. Until this is called every answer is "no".
 pub fn set_addresses(addresses: &Addresses) {
     ROOM_MANAGER.store(addresses.room_manager, Ordering::Relaxed);
+    GAME_DATA.store(addresses.game_data_holder, Ordering::Relaxed);
     for (slot, address) in PROMPT_GUARDS.iter().zip(addresses.prompt_guards) {
         slot.store(address, Ordering::Relaxed);
     }
@@ -98,6 +116,14 @@ pub fn are_the_rooms_phases(phases: usize) -> bool {
 pub fn current_room() -> Option<i32> {
     let record = pointer_at(room_manager()? + ROOM_RECORD)?;
     memory::read_i32(record + ROOM_NUMBER)
+}
+
+/// Whether a script is holding the player still. Not knowing counts as yes.
+#[cfg(any(feature = "expanded", feature = "itembox"))]
+pub fn is_held_still() -> bool {
+    pointer_at(GAME_DATA.load(Ordering::Relaxed))
+        .and_then(|data| memory::read_i32(data + HELD))
+        .is_none_or(|word| word & HELD_BITS != 0)
 }
 
 /// Reads what the game's own tests read, and answers with the room manager
@@ -318,5 +344,24 @@ mod tests {
     #[test]
     fn other_bits_of_the_fifth_word_do_not_count() {
         assert_eq!(Guards { flags_c: Some(!(1 << 10)), ..idle() }.busy(), None);
+    }
+
+    #[cfg(any(feature = "expanded", feature = "itembox"))]
+    #[test]
+    fn a_script_holds_the_player_with_either_of_two_bits() {
+        let mut data = [0i32; HELD / 4 + 1];
+        let mut ask = |word: i32| {
+            data[HELD / 4] = word;
+            let holder = data.as_ptr() as i32;
+            GAME_DATA.store(std::ptr::addr_of!(holder) as usize, Ordering::Relaxed);
+            is_held_still()
+        };
+
+        assert!(!ask(0));
+        assert!(ask(1) && ask(2) && ask(3));
+        assert!(!ask(!HELD_BITS));
+
+        GAME_DATA.store(0, Ordering::Relaxed);
+        assert!(is_held_still());
     }
 }

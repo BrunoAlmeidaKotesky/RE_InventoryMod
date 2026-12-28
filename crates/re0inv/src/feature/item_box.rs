@@ -444,6 +444,25 @@ pub fn contents() -> Vec<Item> {
     storage.window.store().as_slice().to_vec()
 }
 
+/// Puts `item` in the box without the screen, if there is a box and room in
+/// it.
+pub fn deposit(item: Item) -> bool {
+    let Ok(mut storage) = STORAGE.lock() else {
+        return false;
+    };
+
+    let Some(storage) = storage.as_mut() else {
+        return false;
+    };
+
+    let mut bag = storage.read();
+    storage.window.read_from(&bag);
+    let received = storage.window.receive(item);
+    storage.window.write_into(&mut bag);
+    storage.write(&bag);
+    received
+}
+
 /// Replaces everything the box holds, from the side file or a new game.
 ///
 /// The window goes back to the top: the contents just changed underneath it,

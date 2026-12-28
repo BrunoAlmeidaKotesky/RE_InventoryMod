@@ -487,6 +487,7 @@ extern "C" fn on_load(slot: u32) {
         // empty is the honest answer.
         crate::feature::item_box::set_contents(Vec::new());
         set_box_aside(Vec::new());
+        crate::feature::recovery::forget();
 
         if slot >= SAVE_SLOTS {
             return;
@@ -684,6 +685,7 @@ extern "C" fn on_new_game() {
         registry::forget_all();
         crate::feature::item_box::set_contents(Vec::new());
         set_box_aside(Vec::new());
+        crate::feature::recovery::forget();
         log_info!("New game: the box and the extra slots start empty.");
     });
 }

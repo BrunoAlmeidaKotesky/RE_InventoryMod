@@ -27,6 +27,9 @@ const SECOND_BAG_IDS: [i32; 2] = [5, 7];
 const FIRST_BAG_OFFSET: usize = 0x20;
 const SECOND_BAG_OFFSET: usize = 0x60;
 
+/// Where the two bags are in the object that holds them.
+pub const BAG_OFFSETS: [usize; 2] = [FIRST_BAG_OFFSET, SECOND_BAG_OFFSET];
+
 /// What the originals return for an id they do not recognise.
 const NO_BAG: usize = 0;
 
@@ -480,6 +483,16 @@ pub fn played_bag_address() -> Option<usize> {
 /// The view the game is handed for the partner's bag, or `None` when there
 /// is no partner. Calls into the game, so only from the game's own thread.
 pub fn view_of_partner() -> Option<*mut crate::game::inventory::Bag> {
+    view_of(addresses()?.partner_character)
+}
+
+/// The same for the character being played.
+#[cfg(any(feature = "expanded", feature = "itembox"))]
+pub fn view_of_played() -> Option<*mut crate::game::inventory::Bag> {
+    view_of(addresses()?.played_character)
+}
+
+fn view_of(character_getter: usize) -> Option<*mut crate::game::inventory::Bag> {
     let addresses = addresses()?;
 
     let owner = crate::debug::memory::read_i32(addresses.bag_owner_holder)? as u32 as usize;
@@ -487,9 +500,9 @@ pub fn view_of_partner() -> Option<*mut crate::game::inventory::Bag> {
         return None;
     }
 
-    let offset = bag_offset(owner, addresses.partner_character, &addresses)?;
+    let offset = bag_offset(owner, character_getter, &addresses)?;
 
-    // Safety: the same owner and offset the partner accessor would answer with.
+    // Safety: the same owner and offset the accessor itself would answer with.
     let view = unsafe { registry::view_for(owner, offset) };
     (!view.is_null()).then_some(view)
 }
