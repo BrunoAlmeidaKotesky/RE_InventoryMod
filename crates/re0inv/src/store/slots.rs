@@ -418,6 +418,9 @@ mod tests {
             ids(&slots),
             vec![SHOTGUN, SLOT_TWO_FILLER, HANDGUN_ROUNDS, 0, 0, 0]
         );
+        // Counted the way the game counts it, or its next `organize` changes
+        // what it was handed.
+        assert_eq!(slots.get(1), Some(Item { id: SLOT_TWO_FILLER, count: 1 }));
     }
 
     #[test]

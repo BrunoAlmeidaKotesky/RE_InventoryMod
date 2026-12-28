@@ -42,11 +42,17 @@ impl Item {
     /// An unoccupied slot. The game marks these with id zero.
     pub const EMPTY: Item = Item { id: 0, count: 0 };
 
-    /// The entry that occupies the second slot of a two-slot item.
+    /// The entry that occupies the second slot of a two-slot item, as the
+    /// game's own `organize` writes it: `mov [ebp+8], 0xB4` at `0x004DAD3C`
+    /// and `mov [..], 1` for the count at `0x004DAD5C`.
+    ///
+    /// The count matters. A filler written differently is rewritten by the
+    /// game the next time it organizes, and the six it was handed are then no
+    /// longer the six it was handed.
     pub const fn filler() -> Item {
         Item {
             id: SLOT_TWO_FILLER,
-            count: 0,
+            count: 1,
         }
     }
 
