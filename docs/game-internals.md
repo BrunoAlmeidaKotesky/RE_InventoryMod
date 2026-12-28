@@ -1076,10 +1076,10 @@ store, so the first item keeps its slot wherever the second cursor goes.
 `+0x290` says which of the menu's screens is running, through the table at
 `0x5DCD90` (`0x005DCB60`): 0 the item list and the phases above, 1 Examine
 (`0x005DD910`, its step at `+0x298`), 2 taking an item (`0x005E1020`, its step
-at `+0x2A8`), 5 the personal item (`0x005DCE10`), 6 waits for the fade, zeroes
-the cursors and closes. The phase keeps its value while another screen runs:
-Examine runs with phase 6. `+0x2AC` says why the screen is closing (1, 2 or 3)
-and is zero otherwise.
+at `+0x2A8`), 3 the partner's commands (`0x005E17E0`), 4 Files (`0x005DD090`),
+5 the personal item (`0x005DCE10`), 6 waits for the fade, zeroes the cursors and
+writes 7, which runs nothing. The phase keeps its value while another screen
+runs: Examine runs with phase 6.
 
 The three cursors leave the six for an instant. A press that goes past the
 end writes the step first and wraps it after: `+0x2B4` at `0x005E2185` (`dec`),
@@ -1094,6 +1094,57 @@ the head at `0x005E2066` and note the column in `+0x2C4`), and examining the
 tail asks the item table about the filler, id 180, which fails the bounds
 assertion at `0x005F5ABE` and ends the game. After every scroll the mod checks
 the slot under the selection and pulls it left the same way.
+
+### How a visit ends, and what it leaves behind
+
+`+0x2AC` says why the screen is closing, and is zero otherwise. 1 is the map
+(`0x005E2E3F`) and 2 the options (`0x005E2EA9`), both chosen among the tabs. The
+list steps aside for those and comes back with everything as it was:
+`0x005DC140` zeroes `+0x2AC` and `+0x290` and touches nothing else. 3 is back to
+the world (`0x005D84CF`), and is written in four places:
+
+| Address | Way out | The phase afterwards |
+|---|---|---|
+| `0x005E3658` | "Exit" | 0 (`0x005E364E`) |
+| `0x005E2829` | an item put where it belongs (the manager's mode is 3) | as it was |
+| `0x005DCFCC` | the personal item, used on something | as it was |
+| `0x005E178F` | the end of taking an item | 0, or as the list left it if "Use" was tried (`0x005E172D` starts it at 5) |
+
+So a phase other than 0 does not say that the list is up.
+
+`[0x00DCEBD0]+0x2C`, in the manager, is the step the whole visit is at (table
+`0x5D8EFC`). Bit 0 of `menu+0x148` says that the screen is on show:
+`0x00884560` writes it, and the screens above run only while it is set
+(`0x005DCC09`). Both read twice a millisecond in a running game, 2026-12-28:
+
+| Step | What happens | On show | `+0x290` | `+0x2AC` |
+|---|---|---|---|---|
+| 0 to 3 | getting ready | 0 | 7 | 0 |
+| 4 | `0x005E7DF0`: the screen is opened, or shown again after the map or the options | set here | 7, then 0 or 2; 0 on the way back | 0 |
+| 5, 6 | fading in, running | 1 | the screen | 0 |
+| 7 | fading out | 1 | 7 | 1, 2 or 3 |
+| 8, 9 | the map, the options | 1 | 7 | 1, 2 |
+| 11, 12 | leaving | 1 | 7 | 3 |
+| 13 | in the room | 0 | 7 | 3 |
+
+The map opened straight from the room (modes 4 and 5) goes from step 3 to 7 and
+never shows the screen, but does pass through `0x005DC140` on its way out
+(`0x005D8531`). After it `+0x290` is 0 with `+0x2AC` 0, and a phase left behind
+before that is still there. The next time the screen is opened, step 4 reads
+exactly as it does when the list comes back from the map; only what came before
+tells one from the other.
+
+On step 11 the game compares the weapon each character holds with the one the
+bag says is equipped: `0x005D7FA0`, called at `0x005D860F` and `0x005D8635`, asks
+for the bag and hands its `+0x3C` to `0x004DB2F0`. With the window away from the
+weapon that index is -1, which means nothing equipped, and the weapon is put
+away.
+
+That is what happened through v1.5.0. The mod went by the phase alone, so after
+any way out but "Exit" it took the inventory for open while the player walked,
+and left the window on the page where the list had it. Seen in the game: take an
+item with the weapon on another page, choose "Use", go back, answer "Yes", and
+the character's hands are empty.
 
 ### Searching the bag: `Bag::find_item` at `0x004DB130`
 
@@ -1376,8 +1427,8 @@ It cannot be trusted in the draw that opens the screen. `0x005E7DF0` draws
 first (`0x005E7E33`) and writes the field after: 2 when the manager's mode
 (`[0x00DCEBD0]+0x30`) is 1 or 2 (`0x005E7EEC`), 0 for any other
 (`0x005E7EA8`). Until then it still holds 7, or 0 before the first visit. The
-phase (`+0x294`) does not leave 0 while an item is being taken, so to whoever
-goes by it that draw is all there is to see.
+phase (`+0x294`) does not leave 0 while an item is being taken, unless "Use" is
+chosen, so to whoever goes by it that draw is all there is to see.
 
 The labels on the screen ("Partner", "Equipped") are textures
 (`sub_text00_<lang>`), not text.

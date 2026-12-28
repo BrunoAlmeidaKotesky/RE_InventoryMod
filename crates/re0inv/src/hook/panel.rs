@@ -203,6 +203,9 @@ pub const PHASE_SECOND_ITEM: i32 = 11;
 /// taken for a one-frame transition once.
 const OFFSET_SCREEN: usize = 0x290;
 
+/// "Take the Green Herb?" and its answers, run by `0x005E1020`.
+const SCREEN_TAKING: i32 = 2;
+
 /// Waiting for the fade, and gone: what `+0x290` holds from the moment the
 /// player leaves until the next visit has been drawn once (`0x005DCD78`,
 /// `0x005E668E`).
@@ -214,9 +217,23 @@ const SCREEN_GONE: i32 = 7;
 const MODE_TAKING_FIRST: i32 = 1;
 const MODE_TAKING_LAST: i32 = 2;
 
-/// Why the screen is closing, `menu+0x2AC`: 1, 2 or 3, zero otherwise. Kept in
-/// the snapshot only.
+/// Why the screen is closing, `menu+0x2AC`, or zero. The map (1) and the
+/// options (2) give way to the list again, which finds everything as it was
+/// (`0x005DC140`); 3 is back to the world (`0x005D84CF`).
 const OFFSET_CLOSING: usize = 0x2AC;
+const CLOSING_FOR_THE_MAP: i32 = 1;
+const CLOSING_FOR_THE_OPTIONS: i32 = 2;
+
+/// Bit 0 of `menu+0x148`: the screen is on show. The opening sets it
+/// (`0x005E7E19`), the last step of closing clears it (`0x005D8D43`), and none
+/// of the screens above runs without it (`0x005DCC09`).
+const OFFSET_SHOWN: usize = 0x148;
+
+/// `[inventory manager]+0x2C`: how far the visit has come, dispatched through
+/// the table at `0x5D8EFC`. On this step `0x005E7DF0` runs, which opens the
+/// screen, or shows it again after the map or the options.
+const OFFSET_STEP: usize = 0x2C;
+const STEP_SHOWING: i32 = 4;
 
 /// Set with the cursor when the game pulls it left onto the head of a
 /// two-slot item (`0x005E206C`): the column the player actually wanted, which
@@ -487,13 +504,11 @@ fn page_text(position: usize, capacity: usize) -> String {
 /// The draw that opens the screen comes first and the field that names it
 /// after: `0x005E7DF0` draws at `0x005E7E33` and writes `+0x290` at
 /// `0x005E7EA8` or `0x005E7EEC`, by what the screen was opened for. Until then
-/// the field holds what the last visit left, 7, or 0 before there was one.
-/// That draw is the only look the mod gets while an item is being taken, since
-/// the phase stays at closed all along: going by the field put the counter
-/// across the picture of every item picked up.
+/// the field holds what the last visit left, 7, or 0 before there was one, and
+/// going by it put the counter across the picture of every item picked up.
+/// What the screen was opened for is known from the start.
 fn list_has_the_middle(phase: Option<i32>, screen: Option<i32>, mode: Option<i32>) -> bool {
-    let opening = phase == Some(PHASE_CLOSED) || matches!(screen, Some(SCREEN_FADING..=SCREEN_GONE));
-    if opening {
+    if phase == Some(PHASE_CLOSED) {
         return !matches!(mode, Some(MODE_TAKING_FIRST..=MODE_TAKING_LAST));
     }
     !matches!(screen, Some(1..=5))
@@ -510,8 +525,8 @@ fn wanted_lines(menu: usize) -> [String; 3] {
         }
     }
 
-    let read = |offset: usize| crate::debug::memory::read_i32(menu + offset);
-    if !list_has_the_middle(read(OFFSET_PHASE), read(OFFSET_SCREEN), mode_of_screen()) {
+    let screen = crate::debug::memory::read_i32(menu + OFFSET_SCREEN);
+    if !list_has_the_middle(phase(), screen, mode_of_screen()) {
         return lines;
     }
 
@@ -625,7 +640,7 @@ pub unsafe fn tick_lines() {
             crate::feature::box_nav::observe_phase(phase);
         }
 
-        if !is_open() {
+        if !has_lines_to_keep(menu) {
             return;
         }
         // Safety: the menu still reads as live, on the game's thread.
@@ -747,6 +762,7 @@ fn live_menu() -> Option<usize> {
 /// 782761984, `is_open` said yes, and the next redraw request drew a menu
 /// that no longer existed.
 pub fn forget_menu() {
+    LIST_WAS_UP.store(false, Ordering::Relaxed);
     // A rebuilt screen starts with its own widgets, all as the game made them.
     MARKS_HIDDEN.store(0, Ordering::Relaxed);
     if let Ok(mut lines) = LINES.lock() {
@@ -759,7 +775,81 @@ pub fn forget_menu() {
     }
 }
 
-/// The menu's state counter, for telling an open inventory from a closed one.
+/// The fields that say what the screen is doing.
+#[derive(Clone, Copy, Debug, Default)]
+struct Fields {
+    shown: bool,
+    screen: i32,
+    phase: i32,
+    closing: i32,
+}
+
+impl Fields {
+    /// The last three in a single read. The game writes them a pair at a time
+    /// on its own thread, and half of a pair means something else.
+    fn of(menu: usize) -> Option<Fields> {
+        const LENGTH: usize = OFFSET_CLOSING + 4 - OFFSET_SCREEN;
+        let block = crate::debug::memory::read_array::<LENGTH>(menu + OFFSET_SCREEN)?;
+        let field = |offset: usize| {
+            let at = offset - OFFSET_SCREEN;
+            i32::from_le_bytes([block[at], block[at + 1], block[at + 2], block[at + 3]])
+        };
+
+        Some(Fields {
+            shown: crate::debug::memory::read_i32(menu + OFFSET_SHOWN)? & 1 != 0,
+            screen: field(OFFSET_SCREEN),
+            phase: field(OFFSET_PHASE),
+            closing: field(OFFSET_CLOSING),
+        })
+    }
+}
+
+/// Whether the list was up the last time `phase` looked.
+static LIST_WAS_UP: AtomicBool = AtomicBool::new(false);
+
+/// Whether the item list is there for its phase to speak of: on screen, or
+/// waiting for a screen of its own, the map or the options to be done with.
+///
+/// The step that shows the screen needs its past. It is taken with the fields
+/// of the last visit still in place, and after the map was opened straight
+/// from the room those read exactly as the list's do on its way back from the
+/// map: shown, screen 0, not closing, some phase.
+fn list_is_up(fields: Fields, step: Option<i32>, was_up: bool) -> bool {
+    if !fields.shown {
+        return false;
+    }
+    if step == Some(STEP_SHOWING) {
+        return was_up;
+    }
+
+    match fields.screen {
+        SCREEN_TAKING => false,
+        SCREEN_FADING | SCREEN_GONE => {
+            matches!(fields.closing, CLOSING_FOR_THE_MAP | CLOSING_FOR_THE_OPTIONS)
+        }
+        _ => true,
+    }
+}
+
+/// Whether the lines on the screen may still have to change: with the list up,
+/// and while an item is being taken. "Use" shows the list over the item and
+/// puts it away again, and the counter has to go with it.
+fn has_lines_to_keep(menu: usize) -> bool {
+    let taking = |fields: Fields| fields.shown && fields.screen == SCREEN_TAKING;
+    is_open() || Fields::of(menu).is_some_and(taking)
+}
+
+/// The item list's state counter, for telling an open inventory from a closed
+/// one. Closed whenever there is no list, whatever the counter says.
+///
+/// Only "Exit" puts the counter back to zero (`0x005E364E`). It is left where
+/// it was by an item put down where it belongs (`0x005E2829`), the personal
+/// item used on something (`0x005DCFCC`) and an item taken after a look at
+/// "Use" (`0x005E178F`). Through v1.5.0 the mod went by the counter alone, and
+/// after any of those took the inventory for open while the player walked. The
+/// window stayed on the page it had been scrolled to; the game, which asks for
+/// the weapon in hand as it closes (`0x005D7FA0`), was told that there was
+/// none, and put it away.
 ///
 /// A value the state machine could never hold means the object is gone, and
 /// the pointer is dropped on the spot rather than trusted once more.
@@ -767,7 +857,8 @@ pub fn phase() -> Option<i32> {
     let menu = menu()?;
     let read = |offset: usize| crate::debug::memory::read_i32(menu + offset);
 
-    let phase = read(OFFSET_PHASE)?;
+    let fields = Fields::of(menu)?;
+    let phase = fields.phase;
 
     // Three fields the state machine keeps in narrow ranges. Freed memory
     // reused by something else rarely satisfies all of them at once.
@@ -785,10 +876,13 @@ pub fn phase() -> Option<i32> {
     if !live {
         log_info!("Menu at 0x{menu:08X} reads phase {phase}; it is gone, forgetting it.");
         MENU.store(0, Ordering::Relaxed);
+        LIST_WAS_UP.store(false, Ordering::Relaxed);
         return None;
     }
 
-    Some(phase)
+    let up = phase != PHASE_CLOSED && list_is_up(fields, step_of_visit(), LIST_WAS_UP.load(Ordering::Relaxed));
+    LIST_WAS_UP.store(up, Ordering::Relaxed);
+    Some(if up { phase } else { PHASE_CLOSED })
 }
 
 /// All four selection candidates at once, for identifying which is which.
@@ -800,12 +894,12 @@ pub fn cursor_candidates() -> Option<[Option<i32>; 4]> {
 /// The phase the menu rests at while the inventory is not on screen.
 const PHASE_CLOSED: i32 = 0;
 
-/// Whether the inventory screen is up.
+/// Whether the item list is up.
 ///
-/// Every open and close logged so far runs `0 -> 1 -> 2`, stays at two or above
-/// for as long as the screen is up, then `-> 3 -> 0`. So anything but zero means
-/// open, and that is a far better answer than the one this replaced: the
-/// selection had not moved for a while, which at a typewriter is always true.
+/// It opens `0 -> 1 -> 2`, stays at two or above for as long as it is there,
+/// and `phase` answers zero from the moment it is not. That is a far better
+/// answer than the one this replaced: the selection had not moved for a while,
+/// which at a typewriter is always true.
 pub fn is_open() -> bool {
     phase().is_some_and(|phase| phase != PHASE_CLOSED)
 }
@@ -891,6 +985,11 @@ pub fn snapshot() -> Option<Snapshot> {
 /// What the screen was opened for, `[inventory manager]+0x30`.
 fn mode_of_screen() -> Option<i32> {
     crate::debug::memory::read_i32(manager()? + 0x30)
+}
+
+/// See `OFFSET_STEP`.
+fn step_of_visit() -> Option<i32> {
+    crate::debug::memory::read_i32(manager()? + OFFSET_STEP)
 }
 
 /// The inventory manager the script commands and the screen work on.
@@ -1066,14 +1165,28 @@ pub(crate) mod tests {
     ///
     /// `MENU` is process-wide, so a test using this holds the registry's
     /// `serial` turn. Dropping it forgets the object, as closing down does.
-    pub(crate) struct FakeMenu(Box<[u32; 0x100]>);
+    pub(crate) struct FakeMenu(Box<[u32; 0x200]>);
 
     impl FakeMenu {
-        /// Closed, with every cursor on the first slot.
+        /// On show and about to open the list, with every cursor on the first
+        /// slot.
         pub(crate) fn new() -> FakeMenu {
-            let menu = FakeMenu(Box::new([0; 0x100]));
+            let mut menu = FakeMenu(Box::new([0; 0x200]));
+            menu.shown(true);
+            LIST_WAS_UP.store(false, Ordering::Relaxed);
             MENU.store(menu.0.as_ptr() as usize, Ordering::Relaxed);
             menu
+        }
+
+        fn shown(&mut self, shown: bool) {
+            self.put(OFFSET_SHOWN, i32::from(shown));
+        }
+
+        /// The screen running and the reason for closing it, as the game
+        /// writes the two.
+        pub(crate) fn screen(&mut self, screen: i32, closing: i32) {
+            self.put(OFFSET_SCREEN, screen);
+            self.put(OFFSET_CLOSING, closing);
         }
 
         fn put(&mut self, offset: usize, value: i32) {
@@ -1112,6 +1225,132 @@ pub(crate) mod tests {
             menu.phase(phase);
             assert_eq!(screen_holds_the_window(), phase >= 2, "phase {phase}");
         }
+    }
+
+    const LIST: i32 = 0;
+    const EXAMINE: i32 = 1;
+    const PARTNER_COMMANDS: i32 = 3;
+    const FILES: i32 = 4;
+    const PERSONAL_ITEM: i32 = 5;
+    const NOT_CLOSING: i32 = 0;
+    pub(crate) const BACK_TO_THE_WORLD: i32 = 3;
+
+    /// Every way the list goes away for good, with every phase it can be in
+    /// when it does. Being opened again comes with the reason already back at
+    /// zero (`0x005D9060`) and the rest as it was left.
+    #[test]
+    fn a_phase_left_behind_is_not_an_open_inventory() {
+        let _turn = crate::store::registry::tests::serial();
+        let mut menu = FakeMenu::new();
+
+        let gone = [
+            (SCREEN_TAKING, NOT_CLOSING),
+            (SCREEN_FADING, BACK_TO_THE_WORLD),
+            (SCREEN_GONE, BACK_TO_THE_WORLD),
+            (SCREEN_GONE, NOT_CLOSING),
+        ];
+        for (screen, closing) in gone {
+            for left in 1..=PHASE_LAST {
+                menu.phase(left);
+                menu.screen(LIST, NOT_CLOSING);
+                assert_eq!(phase(), Some(left));
+
+                menu.screen(screen, closing);
+                assert_eq!(phase(), Some(PHASE_CLOSED), "phase {left} on screen {screen}, closing {closing}");
+                assert!(!is_open() && !screen_holds_the_window());
+            }
+        }
+    }
+
+    /// The box lives for as long as `is_open` says so, and the player can look
+    /// at the map without losing it.
+    #[test]
+    fn the_list_waits_for_its_own_screens_the_map_and_the_options() {
+        let _turn = crate::store::registry::tests::serial();
+        let mut menu = FakeMenu::new();
+
+        let waiting = [
+            (LIST, NOT_CLOSING),
+            (EXAMINE, NOT_CLOSING),
+            (PARTNER_COMMANDS, NOT_CLOSING),
+            (FILES, NOT_CLOSING),
+            (PERSONAL_ITEM, NOT_CLOSING),
+            (SCREEN_FADING, CLOSING_FOR_THE_MAP),
+            (SCREEN_GONE, CLOSING_FOR_THE_MAP),
+            (SCREEN_FADING, CLOSING_FOR_THE_OPTIONS),
+            (SCREEN_GONE, CLOSING_FOR_THE_OPTIONS),
+        ];
+        for (screen, closing) in waiting {
+            for at in 1..=PHASE_LAST {
+                menu.phase(at);
+                menu.screen(screen, closing);
+                assert_eq!(phase(), Some(at), "phase {at} on screen {screen}, closing {closing}");
+            }
+        }
+    }
+
+    /// The map opened straight from the room never shows the list, and on its
+    /// way out zeroes the two fields that said how the list was left
+    /// (`0x005D8531`). The phase is still there.
+    #[test]
+    fn a_screen_that_is_not_on_show_is_closed_whatever_its_fields_say() {
+        let _turn = crate::store::registry::tests::serial();
+        let mut menu = FakeMenu::new();
+        menu.phase(5);
+        assert!(is_open());
+
+        menu.shown(false);
+        assert_eq!(phase(), Some(PHASE_CLOSED));
+        assert_eq!(super::menu(), Some(menu.0.as_ptr() as usize), "and the menu is not taken for gone");
+    }
+
+    /// The same fields in the same step, watched in a running game: the list
+    /// back from the map, and the screen being opened after a phase was left
+    /// behind and the map looked at from the room.
+    #[test]
+    fn the_step_that_shows_the_screen_goes_by_what_came_before() {
+        let fields = Fields { shown: true, screen: LIST, phase: 3, closing: NOT_CLOSING };
+
+        assert!(list_is_up(fields, Some(STEP_SHOWING), true));
+        assert!(!list_is_up(fields, Some(STEP_SHOWING), false));
+
+        for step in [Some(STEP_SHOWING + 1), Some(STEP_SHOWING + 2), None] {
+            assert!(list_is_up(fields, step, false), "step {step:?}");
+        }
+    }
+
+    /// Each look leaves for the next one what it saw.
+    #[test]
+    fn a_look_at_the_phase_is_remembered() {
+        let _turn = crate::store::registry::tests::serial();
+        let mut menu = FakeMenu::new();
+        let was_up = || LIST_WAS_UP.load(Ordering::Relaxed);
+
+        menu.phase(3);
+        phase();
+        assert!(was_up());
+        menu.screen(SCREEN_GONE, BACK_TO_THE_WORLD);
+        phase();
+        assert!(!was_up());
+
+        menu.screen(LIST, NOT_CLOSING);
+        phase();
+        assert!(was_up());
+        menu.phase(PHASE_CLOSED);
+        phase();
+        assert!(!was_up());
+
+        menu.phase(3);
+        phase();
+        menu.cursor(782_761_984);
+        phase();
+        assert!(!was_up(), "a menu that is gone was not up");
+
+        let mut menu = FakeMenu::new();
+        menu.phase(3);
+        phase();
+        forget_menu();
+        assert!(!was_up(), "nor one that was forgotten");
     }
 
     /// Going right from the last slot writes 6 or 7 before 0, and going left
@@ -1177,15 +1416,13 @@ pub(crate) mod tests {
         assert!(lines.said[BAG_PAGE].is_empty(), "so coming back writes it again");
     }
 
-    const LIST: i32 = 0;
     const OPENED_NORMALLY: Option<i32> = Some(0);
 
     #[test]
     fn the_counter_leaves_the_middle_to_the_screens_that_use_it() {
-        let (examine, taking, files) = (1, 2, 4);
         let submenu = Some(6);
 
-        for screen in [examine, taking, files] {
+        for screen in [EXAMINE, PARTNER_COMMANDS, FILES, PERSONAL_ITEM] {
             assert!(!list_has_the_middle(submenu, Some(screen), OPENED_NORMALLY), "screen {screen}");
         }
         for screen in [Some(LIST), Some(SCREEN_FADING), None] {
@@ -1194,19 +1431,49 @@ pub(crate) mod tests {
     }
 
     /// The fields as the draw that opens the screen finds them: what the last
-    /// visit left, by "Exit" or by the map, and what there is before any.
+    /// visit left, by "Exit" or by another way out, and what there is before
+    /// any.
     #[test]
     fn the_draw_that_opens_the_screen_goes_by_what_it_was_opened_for() {
-        let leftovers = [(PHASE_CLOSED, SCREEN_GONE), (3, SCREEN_GONE), (PHASE_CLOSED, LIST)];
+        let _turn = crate::store::registry::tests::serial();
+        let mut menu = FakeMenu::new();
 
-        for (phase, screen) in leftovers.map(|(phase, screen)| (Some(phase), Some(screen))) {
+        for (left, screen) in [(PHASE_CLOSED, SCREEN_GONE), (5, SCREEN_GONE), (PHASE_CLOSED, LIST)] {
+            menu.phase(left);
+            menu.screen(screen, NOT_CLOSING);
+
             for taking in [1, 2] {
-                assert!(!list_has_the_middle(phase, screen, Some(taking)), "{phase:?} {screen:?} for {taking}");
+                assert!(!list_has_the_middle(phase(), Some(screen), Some(taking)), "{left} {screen} for {taking}");
             }
             for list in [Some(0), Some(3), Some(4), Some(5), Some(6), None] {
-                assert!(list_has_the_middle(phase, screen, list), "{phase:?} {screen:?} for {list:?}");
+                assert!(list_has_the_middle(phase(), Some(screen), list), "{left} {screen} for {list:?}");
             }
         }
+    }
+
+    /// "Use" and back: the phase stays where the list left it, and the picture
+    /// of the item has the middle again.
+    #[test]
+    fn the_counter_goes_away_when_the_item_being_taken_comes_back() {
+        let _turn = crate::store::registry::tests::serial();
+        let mut menu = FakeMenu::new();
+        let address = menu.0.as_ptr() as usize;
+
+        menu.phase(5);
+        assert!(has_lines_to_keep(address));
+        assert!(list_has_the_middle(phase(), Some(LIST), Some(1)));
+
+        menu.screen(SCREEN_TAKING, NOT_CLOSING);
+        assert!(has_lines_to_keep(address));
+        assert!(!list_has_the_middle(phase(), Some(SCREEN_TAKING), Some(1)));
+
+        // On the way out they stay as they are until the screen is gone.
+        menu.screen(SCREEN_FADING, BACK_TO_THE_WORLD);
+        assert!(!has_lines_to_keep(address));
+
+        menu.screen(SCREEN_TAKING, NOT_CLOSING);
+        menu.shown(false);
+        assert!(!has_lines_to_keep(address));
     }
 
     /// Making room for the item being taken leaves its picture for the list

@@ -1421,6 +1421,43 @@ pub(crate) mod tests {
         assert_eq!(left[..4], [HANDGUN, 0x10, HOOKSHOT, TAIL]);
     }
 
+    /// "Rebecca loses pistol for some reason", the other half. An item used on
+    /// its spot from the second page closes the screen without going through
+    /// "Exit", and taking an item after a look at "Use" does the same. As it
+    /// closes the game asks for the weapon in hand (`0x005D7FA0`), by its slot
+    /// among the six, and puts away what is not there.
+    #[test]
+    fn the_weapon_stays_in_hand_however_the_screen_was_left() {
+        use crate::hook::panel::tests::{FakeMenu, BACK_TO_THE_WORLD};
+
+        let _turn = serial();
+        let (taking, fading, gone) = (2, 6, 7);
+
+        for (screen, closing) in [(fading, BACK_TO_THE_WORLD), (gone, BACK_TO_THE_WORLD), (taking, 0)] {
+            let owner = fresh_owner();
+            let mut menu = FakeMenu::new();
+
+            game_writes(owner, FIRST, &[HANDGUN, 0x10, 0x11, 0x12, 0x13, 0x14]);
+            unsafe {
+                let own = (owner + FIRST) as *mut Bag;
+                let mut bag = read(own);
+                bag.equipped_index = 0;
+                write(own, &bag);
+            }
+
+            // On the second page, with the submenu up.
+            menu.phase(6);
+            view_of(owner, FIRST);
+            with_view(view_of(owner, FIRST), |window| window.set_position(6));
+            assert_eq!(unsafe { read(view_of(owner, FIRST)) }.equipped_index, -1);
+
+            menu.screen(screen, closing);
+            let bag = unsafe { read(view_of(owner, FIRST)) };
+            assert_eq!(bag.equipped_index, 0, "screen {screen}, closing {closing}");
+            assert_eq!(bag.items[0].id, HANDGUN);
+        }
+    }
+
     // --- A save made after the game last asked for a bag ---
 
     /// What the game's `organize` (`0x004DA9D0`) leaves in the six it was
