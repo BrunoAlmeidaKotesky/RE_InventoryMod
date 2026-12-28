@@ -19,6 +19,7 @@ pub mod search;
 pub mod stack;
 pub mod step;
 pub mod tally;
+pub mod tidy;
 
 use std::sync::Mutex;
 
@@ -245,6 +246,15 @@ pub unsafe fn install_all(addresses: &Addresses) -> Hooks {
         addresses.owner_count_item,
         tally::owner_count_stub as unsafe extern "C" fn() as usize,
         &OWNER_COUNT_PROLOGUE,
+    );
+
+    // Whatever was done to the six, they have to fit in them.
+    tidy::set_continue(addresses.bag_organize_continue);
+    hooks.detour(
+        "Bag::organize",
+        addresses.bag_organize,
+        tidy::organize_stub as unsafe extern "C" fn() as usize,
+        &tidy::PROLOGUE,
     );
 
     // The same first instruction as `count_item`: `mov ecx, [0xDCBF44]`.

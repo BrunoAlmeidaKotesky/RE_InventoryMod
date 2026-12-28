@@ -1539,7 +1539,8 @@ pub(crate) mod tests {
 
     /// What the game's `organize` (`0x004DA9D0`) leaves in the six it was
     /// handed: the two-slot items first, each followed by a filler counted 1,
-    /// then the single items, and no hole between them.
+    /// then the single items, and no hole between them. The slot in hand is
+    /// the one that item is in now (`0x004DAE8B` on).
     ///
     /// Panics when they do not fit in six, where the game's own assertion
     /// (`0x00401F50`) closes it.
@@ -1547,18 +1548,22 @@ pub(crate) mod tests {
         let mut bag = unsafe { read(view) };
         let (mut pairs, mut singles) = (Vec::new(), Vec::new());
 
-        for item in bag.items.iter().filter(|item| !item.is_empty() && item.id != TAIL) {
+        for (slot, item) in (0..).zip(bag.items).filter(|(_, item)| !item.is_empty() && item.id != TAIL) {
             if crate::game::inventory::is_two_slot(item.id) {
-                pairs.extend([*item, Item { id: TAIL, count: 1 }]);
+                pairs.extend([(slot, item), (-1, Item { id: TAIL, count: 1 })]);
             } else {
-                singles.push(*item);
+                singles.push((slot, item));
             }
         }
 
         pairs.extend(singles);
         assert!(pairs.len() <= BAG_SIZE, "the game closes here: {:?}", bag.items);
-        pairs.resize(BAG_SIZE, Item::EMPTY);
-        bag.items.copy_from_slice(&pairs);
+        if bag.equipped_index != -1 {
+            let now = pairs.iter().position(|&(slot, _)| slot == bag.equipped_index);
+            bag.equipped_index = now.map_or(-1, |slot| slot as i32);
+        }
+        pairs.resize(BAG_SIZE, (-1, Item::EMPTY));
+        bag.items = std::array::from_fn(|slot| pairs[slot].1);
         unsafe { write(view, &bag) };
     }
 

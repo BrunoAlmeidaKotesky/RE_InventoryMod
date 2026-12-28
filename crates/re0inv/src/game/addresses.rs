@@ -101,6 +101,15 @@ pub struct Addresses {
     pub bag_load_ammo: usize,
     /// The instruction after those three.
     pub bag_load_ammo_continue: usize,
+    /// `void __thiscall(Bag*, int moved_to[6])` - tidies the six slots: clears
+    /// fillers and what is used up, lays the two-slot items first and the
+    /// single ones after them, and answers where each slot went, or -1. Asserts
+    /// that all of it fits. Starts `sub esp, 0x3C; push ebx; mov ebx,
+    /// [esp+0x44]`, eight bytes. Fifteen callers, each right after changing
+    /// something in a bag.
+    pub bag_organize: usize,
+    /// The instruction after those three: `push ebp`.
+    pub bag_organize_continue: usize,
     /// `int __stdcall(character_id, item_id)` - the total count of an item in
     /// a character's six slots, or zero outright when the character's word at
     /// `+0x1030` is not positive. Starts `mov ecx, [0xDCBF44]`, six bytes.
@@ -353,6 +362,8 @@ const JAN_2025: Addresses = Addresses {
     bag_has_ammo_continue: 0x004D_B1D6,
     bag_load_ammo: 0x004D_B6B0,
     bag_load_ammo_continue: 0x004D_B6B6,
+    bag_organize: 0x004D_A9D0,
+    bag_organize_continue: 0x004D_A9D8,
     count_item: 0x005A_F2C0,
     count_item_continue: 0x005A_F2C6,
     owner_count_item: 0x004D_D6A0,

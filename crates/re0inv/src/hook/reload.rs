@@ -34,9 +34,10 @@
 //!
 //! The reload's one caller (`0x0050595C`) does not read the answer.
 //!
-//! Neither routine calls anything this mod hooks (the assert `0x00401F50`,
-//! the capacity lookup `0x004DC880`, and `organize` `0x004DA9D0`, which calls
-//! only lookups), and the store's lock is not held while the game runs.
+//! Of what they call (the assert `0x00401F50`, the capacity lookup
+//! `0x004DC880`, and `organize` `0x004DA9D0`, which calls only lookups) this mod
+//! hooks the last, in `hook::tidy`. It may want the store's lock, which is not
+//! held while the game runs.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 

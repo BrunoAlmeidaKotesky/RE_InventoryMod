@@ -1062,6 +1062,27 @@ tidies nothing. The rest of the callers of `organize` do one bag right after
 changing it: `add_item`, clearing a slot (`0x004DB270`), the removal above, the
 reload, the shot and the routines of Combine.
 
+What it clears, exactly: fillers; ids from `0x19` on with nothing left of them;
+and of the weapons, which stay when they are empty, 14 (`0x004DAADE`) and those
+with a limit of one, 13 and 15 (`0x004DAABC`).
+
+It takes for granted that the rest fits. Among the plain six it always does:
+"Use" is only offered on something being taken once `0x004DAFB0` has found
+room for it (`0x005E12BD`), so a launcher written over its ammunition
+(`0x004DDE20`, called at `0x005DAD61`; or `0x004DAF30` at `0x005DAC2A` for an
+empty one, which changes its ammunition) has a slot next to it. Behind a window
+that room can be on another page. Through v1.5.1, taking a grenade launcher and
+combining it with grenades in a full page closed the game
+(`re0hd.exe.9564.dmp`: the same assertion, `esi = 6`, from `0x005DC775`).
+
+The mod looks at the six on the way in, whoever calls, and moves a single item
+to another page if they need more than six slots: the last one, or the weapon
+in hand if it is the only one, which stays in hand. No caller has a slot number
+to be wrong about afterwards. The routine answers with a map of old slots to new
+ones, and only `add_item` reads it (`0x004DB58D`), for the item it has just put
+in; the slot in hand is read from the bag at the end of the routine itself
+(`0x004DAE4C`), and again by the exchange after its swap (`0x004DE090`).
+
 ### Reading a crash without a debugger
 
 `tools/mdmp.ps1` reads a Windows minidump (`%LOCALAPPDATA%\CrashDumps`):
@@ -1264,8 +1285,8 @@ hunting gun exchanged for the last free slot of a page passed the count, did
 not fit when the page was tidied, and the assertion closed the game: that was
 the crash on storing the rifle in the box in the Hall. The mod now answers for
 the page in view. When that page lacks only the second slot and another has
-room, one single item of it moves there first, never the one chosen, the
-weapon in hand or half of a pair; `ebx` and `esi` still hold the two ids when
+room, one single item of it moves there first, never the one chosen or half of
+a pair, and the weapon in hand only if there is nothing else; `ebx` and `esi` still hold the two ids when
 `count_empty` is entered, which is how it knows what is about to happen.
 
 ### Resting on a tail
@@ -1475,7 +1496,7 @@ Every routine found that walks the six slots, in the inventory module
 | `0x004DB1D0`, `0x004DB6B0` | ammunition for the equipped weapon | hooked: weapon row held, rest slid |
 | `0x005AF2C0`, `0x004DD6A0` | total count of an item (the leech charms) | hooked: out-of-view piles added |
 | `0x0057F5A0` | the partner's handgun, 3 then 4 | hooked: window moved first |
-| `0x004DA9D0` organize | packs the six it is given | left on the six on purpose |
+| `0x004DA9D0` organize | packs the six it is given | left on the six on purpose; sees first that they fit |
 | `0x004DC300`, `0x004DC370` | copy a bag from and to a save record | the game's own bags; the side file carries the rest |
 | `0x004DC540`, `0x004DDA30` | zero both bags, then the starting items | resets; the store starts over with them |
 | combine, block at `0x005DA01C` | Molotov piles (`0x0E`) to top up with what was just made | not hooked: a pile on the other page is not joined, and a second pile appears. Nothing is lost |

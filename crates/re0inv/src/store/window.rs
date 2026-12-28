@@ -417,34 +417,49 @@ impl Window {
     /// Empties one slot in view by moving what is in it to a free slot out of
     /// view, and says whether it could.
     ///
-    /// Never the item in the visible slot `keep`, which the game is about to
-    /// reach for by its number, nor the equipped one, which it holds by its
-    /// number too, nor half of a pair. The last of the rest goes, to the first
-    /// free slot of the other pages, so that what is seen changes the least.
-    pub fn free_a_slot_in_view(&mut self, keep: usize) -> bool {
+    /// Never the item in the visible slot `keep`, if there is one the game is
+    /// about to reach for by its number, nor half of a pair, nor one with
+    /// nothing left of it, which the game clears away only from the six. The
+    /// last of the rest goes, to the first free slot of the other pages, so
+    /// that what is seen changes the least.
+    ///
+    /// The equipped one only if it is all there is to move, next to two pairs
+    /// say. It stays equipped, out of view, as when the list is scrolled away
+    /// from it.
+    pub fn free_a_slot_in_view(&mut self, keep: Option<usize>) -> bool {
         let to = (0..self.store.capacity()).find(|&index| {
             self.visible_slot(index).is_none() && self.store.get(index).is_some_and(|item| item.is_empty())
         });
 
-        let from = (0..BAG_SIZE)
+        let mut singles = (0..BAG_SIZE)
             .rev()
-            .filter(|&slot| slot != keep)
+            .filter(|&slot| Some(slot) != keep)
             .filter_map(|slot| self.store_index(slot))
-            .filter(|&index| self.equipped != Some(index))
-            .find(|&index| {
-                self.store.get(index).is_some_and(|item| {
-                    !item.is_empty() && !is_two_slot(item.id) && item.id != SLOT_TWO_FILLER
-                })
-            });
+            .filter(|&index| self.store.get(index).is_some_and(|item| item.width() == 1))
+            .collect::<Vec<_>>();
+        // Last of all, and the order of the rest as it was.
+        singles.sort_by_key(|&index| self.equipped == Some(index));
 
-        let (Some(to), Some(from)) = (to, from) else {
+        let (Some(to), Some(&from)) = (to, singles.first()) else {
             return false;
         };
         let Some(item) = self.store.get(from) else {
             return false;
         };
 
+        if self.equipped == Some(from) {
+            self.equipped = Some(to);
+        }
         self.store.set(to, item) && self.store.set(from, Item::EMPTY)
+    }
+
+    /// The slots that what is in view takes up once the game has tidied it.
+    pub fn slots_taken_in_view(&self) -> usize {
+        (0..BAG_SIZE)
+            .filter_map(|slot| self.store_index(slot))
+            .filter_map(|index| self.store.get(index))
+            .map(|item| item.width())
+            .sum()
     }
 
     /// Moves the piles of an item ahead of the empty slots among the six in
@@ -1301,6 +1316,54 @@ mod tests {
 
         assert!(window.receive(item(104)));
         assert_eq!(ids(&window), [31, SHOTGUN, SLOT_TWO_FILLER, 0, 104, SLOT_TWO_FILLER]);
+    }
+
+    /// With no slot to keep, the last single item with something left of it
+    /// goes; the used up one stays, for the game to clear away.
+    #[test]
+    fn a_slot_in_view_is_freed_by_its_last_single_item() {
+        let mut window = window_of(&[31, 32, SHOTGUN, SLOT_TWO_FILLER, 33, 34, 35, 0]);
+        window.store_mut().set(5, Item { id: 34, count: 0 });
+        assert_eq!(window.slots_taken_in_view(), 5);
+
+        assert!(window.free_a_slot_in_view(None));
+        assert_eq!(ids(&window), [31, 32, SHOTGUN, SLOT_TWO_FILLER, 0, 34, 35, 33]);
+        assert_eq!(window.slots_taken_in_view(), 4);
+
+        // No free slot out of view any more.
+        assert!(!window.free_a_slot_in_view(None));
+        assert_eq!(ids(&window), [31, 32, SHOTGUN, SLOT_TWO_FILLER, 0, 34, 35, 33]);
+
+        // What the game reaches for stays.
+        let mut window = window_of(&[31, 32, 33, 34, 35, 36, 0, 0]);
+        assert!(window.free_a_slot_in_view(Some(5)));
+        assert_eq!(ids(&window), [31, 32, 33, 34, 0, 36, 35, 0]);
+    }
+
+    /// The weapon in hand goes when there is nothing else, and is still the
+    /// weapon in hand where it is now.
+    #[test]
+    fn the_equipped_item_goes_only_when_it_is_all_there_is() {
+        const HANDGUN: i32 = 3;
+
+        let mut window = window_of(&[31, 32, 33, 34, 35, HANDGUN, 0, 0]);
+        window.adopt_equipped(5);
+        assert!(window.free_a_slot_in_view(None));
+        assert_eq!(ids(&window), [31, 32, 33, 34, 0, HANDGUN, 35, 0]);
+        assert_eq!(window.equipped(), Some(5));
+
+        let pairs = [SHOTGUN, SLOT_TWO_FILLER, 104, SLOT_TWO_FILLER, 31, HANDGUN, 0, 0];
+        let mut window = window_of(&pairs);
+        window.adopt_equipped(5);
+        assert!(window.free_a_slot_in_view(Some(4)));
+        assert_eq!(ids(&window), [SHOTGUN, SLOT_TWO_FILLER, 104, SLOT_TWO_FILLER, 31, 0, HANDGUN, 0]);
+        assert_eq!(window.equipped(), Some(6));
+
+        // Nor then if it is what the game reaches for.
+        let mut window = window_of(&[SHOTGUN, SLOT_TWO_FILLER, 104, SLOT_TWO_FILLER, 0, HANDGUN, 0, 0]);
+        window.adopt_equipped(5);
+        assert!(!window.free_a_slot_in_view(Some(5)));
+        assert_eq!(window.equipped(), Some(5));
     }
 
     #[test]

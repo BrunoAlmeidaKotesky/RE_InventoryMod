@@ -40,7 +40,11 @@
 //! only the six in view count there: told about the room on another page, it
 //! put a hunting gun in the last free slot of this one, and the same assertion
 //! ended the process. When this page is what lacks the second slot, one of its
-//! items is moved to another page first, never one the game holds by number.
+//! items is moved to another page first, never the one chosen, which the game
+//! holds by number. The equipped slot it reads again (`0x004DE090`).
+//!
+//! What nobody asks about first is left to `hook::tidy`, on the way into
+//! `organize` itself.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -361,7 +365,7 @@ fn make_room_to_swap(window: &mut Window, swap: Swap) {
         return;
     }
 
-    if window.free_a_slot_in_view(swap.slot) {
+    if window.free_a_slot_in_view(Some(swap.slot)) {
         // In case the exchange is refused for some other reason: it draws
         // everything again only when it goes through.
         panel::request_redraw();
@@ -614,7 +618,9 @@ mod tests {
             slot.store(address, Ordering::Relaxed);
         }
 
+        // The list is up all along, which is what keeps the six where they are.
         let mut menu = FakeMenu::new();
+        menu.phase(panel::PHASE_PARTNER_HALF);
         menu.cursor(slots[0] as i32);
         menu.partner_cursor(slots[1] as i32);
 
@@ -689,10 +695,18 @@ mod tests {
         assert_eq!(held(owner, SECOND)[6..8], [36, 0]);
     }
 
+    /// What one of the two has in hand, wherever that is in the store.
+    fn in_hand(owner: usize, offset: usize) -> Option<i32> {
+        registry::with_view(view_of(owner, offset), |window| {
+            window.equipped().and_then(|index| window.store().get(index)).map(|item| item.id)
+        })
+        .unwrap()
+    }
+
     /// The other way round: taking one out of the box with the page in hand
     /// full, and the weapon being held on that page.
     #[test]
-    fn the_weapon_in_hand_stays_where_it_is() {
+    fn the_weapon_in_hand_stays_in_hand() {
         let _turn = serial();
         let owner = fresh_owner();
         holds(owner, FIRST, &[31, 32, 33, 34, 35, 3], 0, Some(5));
@@ -703,14 +717,16 @@ mod tests {
         let here = held(owner, FIRST);
         assert!(here[..6].contains(&3) && here[..6].contains(&RIFLE), "{here:?}");
         assert_eq!(here.iter().filter(|&&id| id != 0).count(), 7, "{here:?}");
+        assert_eq!(in_hand(owner, FIRST), Some(3));
 
-        // With nothing but the weapon to move there is no room.
+        // With nothing but the weapon to move it is the weapon that moves.
         let owner = fresh_owner();
-        let page = [6, SLOT_TWO_FILLER, 7, SLOT_TWO_FILLER, 3, 0];
-        holds(owner, FIRST, &page, 0, Some(4));
+        let pairs = [6, SLOT_TWO_FILLER, 7, SLOT_TWO_FILLER];
+        holds(owner, FIRST, &[pairs.as_slice(), &[3, 0]].concat(), 0, Some(4));
         holds(owner, SECOND, &[RIFLE, SLOT_TWO_FILLER], 0, None);
-        assert!(!game_exchanges(owner, [5, 0]));
-        assert_eq!(held(owner, FIRST)[..6], page);
+        assert!(game_exchanges(owner, [5, 0]));
+        assert_eq!(held(owner, FIRST)[..8], [pairs.as_slice(), &[RIFLE, SLOT_TWO_FILLER, 3, 0]].concat());
+        assert_eq!(in_hand(owner, FIRST), Some(3));
     }
 
     /// Two pages with nothing free, one item for another of the same size, and
@@ -745,8 +761,9 @@ mod tests {
     }
 
     /// Every shape two stores of twelve can take, more or less: the game is
-    /// never told of room it cannot use, nothing is lost or made, and it is
-    /// only refused when there is no second slot to be had.
+    /// never told of room it cannot use, nothing is lost or made, it is only
+    /// refused when there is no second slot to be had, and neither of the two
+    /// puts down a weapon that was not exchanged.
     #[test]
     fn no_exchange_closes_the_game_or_loses_anything() {
         let _turn = serial();
@@ -764,6 +781,7 @@ mod tests {
             let mut slots = [0, 0];
             let mut before = Vec::new();
             let mut room = [false, false];
+            let mut hands = [None, None];
 
             for (side, offset) in [FIRST, SECOND].into_iter().enumerate() {
                 // Rows of a pair, of singles, or with holes, all ids distinct.
@@ -789,10 +807,9 @@ mod tests {
                 let free = |range: std::ops::Range<usize>| {
                     range.filter(|&index| ids[index] == 0 && index != chosen).count()
                 };
-                let movable = (position..position + 6).any(|index| {
-                    let single = (30..SLOT_TWO_FILLER).contains(&ids[index]);
-                    single && index != chosen && equipped != Some(index)
-                });
+                let movable = (position..position + 6)
+                    .any(|index| (30..SLOT_TWO_FILLER).contains(&ids[index]) && index != chosen);
+                hands[side] = equipped.filter(|&index| index != chosen).map(|index| ids[index]);
                 let in_view = free(position..position + 6);
                 room[side] = in_view > 0 || (movable && free(0..12) > 0);
                 before.extend(ids);
@@ -803,7 +820,12 @@ mod tests {
             let fits = wide[0] == wide[1] || if wide[0] { room[1] } else { room[0] };
 
             assert_eq!(game_exchanges(owner, slots), fits, "round {round}: {before:?} {slots:?}");
-            if fits { done += 1 } else { refused += 1 }
+            if fits {
+                done += 1;
+                assert_eq!([FIRST, SECOND].map(|offset| in_hand(owner, offset)), hands, "round {round}");
+            } else {
+                refused += 1;
+            }
 
             let mut after = held(owner, FIRST);
             after.extend(held(owner, SECOND));
