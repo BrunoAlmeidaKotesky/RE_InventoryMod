@@ -76,11 +76,12 @@ enquanto o resto rola, então o segundo item pode estar em qualquer página.
 **Salvar em qualquer lugar.** Aperte F5, ou clique os dois analógicos do
 controle ao mesmo tempo, e a tela de save do próprio jogo abre. Só responde
 enquanto você está andando com o controle do personagem: não durante porta,
-mensagem ou inventário. Funciona sem fita; se você tiver uma, o jogo gasta
-depois de salvar, como na máquina de escrever. `SaveAnywhere=0` no
-`re0inv.ini` desliga, e `SaveKey` troca a tecla. O jogo só tem nome para sala
-com máquina de escrever, então a entrada na lista de saves leva o nome da sala
-de save em que você está, ou da última por onde passou.
+mensagem, cena ou inventário, nem com contagem regressiva correndo. Funciona
+sem fita; se você tiver uma, o jogo gasta depois de salvar, como na máquina
+de escrever. `SaveAnywhere=0` no `re0inv.ini` desliga, e `SaveKey` troca a
+tecla. O jogo só tem nome para sala com máquina de escrever, então a entrada
+na lista de saves leva o nome da sala de save em que você está, ou da última
+por onde passou.
 
 **Item da história perdido.** O hookshot, as chaves, as placas, as armas que
 só existem uma: se você já pegou, ainda precisa e ele não está em lugar nenhum

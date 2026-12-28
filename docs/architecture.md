@@ -95,8 +95,10 @@ arranges for the six the game is shown to contain what it is looking for —
 the window is moved, or a row held while the others slide — and then lets the
 game's own routine run on them. `docs/game-internals.md` has each one, and
 which were found unhooked by the audit of 2026-12-15 (reloading, the item
-count, the partner's handgun). `0x004DA9D0` is `organize`; it packs the six it
-is given and is left alone.
+count, the partner's handgun). `0x004DA9D0` is `organize`: it packs the six it
+is given, and ends the process when they need more than six slots. A page of a
+longer inventory can come to that, so the hook moves something to another page
+before it runs.
 
 ## Invariants the store must maintain
 
@@ -104,8 +106,12 @@ Two-slot items make the store more than a flat list. The rules are absolute:
 
 - A two-slot item occupies an even index and is followed by the filler, id 180.
 - The filler appears only at odd indices, and only after a two-slot item.
-- No empty slot may precede a non-empty one.
 - The slot count is always even, and the window scrolls by even steps.
+
+One rule of the game's own bag does not hold here: there, no empty slot comes
+before a full one. The game tidies the six in view and nothing else, so an empty
+slot can be left on one page with items on the next, and whatever goes over the
+store has to expect it.
 
 Any operation that can break these needs a repair pass afterwards, because the
 game itself leaves the bag in an inconsistent state partway through an exchange.

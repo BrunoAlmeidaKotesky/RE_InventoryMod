@@ -7,9 +7,9 @@ changelog; this file only holds the next entry until it is published:
 After publishing, replace everything below with the next version's notes.
 -->
 
-Fixes every way I found for items to go missing, and brings back the ones the
-story needs if an earlier version lost them. If you play with more than six
-slots or with the item box, please update.
+Fixes four ways the game could close or freeze from the inventory, and stops F5
+from saving at moments the game itself would not allow. Your saves need nothing:
+copy it over the old version and go on.
 
 Quality-of-life improvements for **Resident Evil 0 HD Remaster** (Steam), as a
 32-bit ASI plugin. Each one also ships on its own — **download one package
@@ -33,76 +33,55 @@ loads the mod. If another mod already put one there, keep either.
 No tool to run, no game files replaced. Installing over an earlier version is
 the same copy; your `re0inv_saves.bin` stays as it is.
 
-## Changed since v1.5.0
+## Changed since v1.5.1
 
-- **Leaving an item puts down the one you chose.** With the item on another
-  page than your weapon, the game could put down whatever sat at the same
-  place on the weapon's page instead: a hookshot, a handgun.
-- **The item you act on is the one in the picture.** Scrolling to look for the
-  second item of a Combine and then going back left the pictures of one page
-  over the items of another, so "Leave" or "Exchange" took an item you were not
-  pointing at.
-- **Your weapon stays in your hands.** Picking up an item after a look at
-  "Use", or putting an item where a puzzle wants it, left the character empty
-  handed if the weapon was on another page.
-- **Loading a save keeps everything.** With one character alone, a save made
-  right after shooting, reloading or combining could come back without the
-  extra slots and with an empty item box. Saves that were already made that
-  way now load in full.
-- **Story items that went missing come back.** If you have had the hookshot,
-  a key, a tablet or a gun there is only one of, still need it, and it is
-  nowhere to be found, it returns after some seconds of walking around: to
-  your inventory, or to the item box if there is no room. What you left on a
-  floor stays there, and what the story already used does not come back.
-  `RecoverItems=0` in `re0inv.ini` turns it off.
-- **Storing a rifle no longer closes the game.** Exchanging a two-slot item
-  for the last free slot of a page crashed it. The mod now makes room on that
-  page first, and if there is none the game says so.
-- **The item box no longer closes by itself** when the cursor goes past the
-  edge of the panel. It was rare.
-- **The slot counter is there every time you open the inventory**, and so is
-  the box's title. They used to stay hidden after the first visit until you
-  scrolled. The counter no longer covers Examine, Files or the picture of an
-  item you are picking up.
-- **Down scrolls only from the bottom row.** The press that brought you to the
-  bottom row usually scrolled too, and a row went by unseen.
-- **With the box switched off, what is in it follows your game** when you save
-  to another slot.
-
-About ink ribbons: F5 works without one, but if you carry any the game takes
-one after the save, as it does at a typewriter. The readme used to say
-otherwise.
+- **Going down past a two-slot item no longer closes the game.** With a rifle or
+  the hookshot on the bottom row, going down over its right half and then up,
+  right and down crashed it. This has been there since the first versions.
+- **Examining a two-slot item right after moving down to it no longer closes the
+  game.** Rare, and more likely on a busy computer.
+- **Picking up a two-slot weapon and combining it on the spot no longer closes
+  the game** when the page it goes to is full. Something else on that page moves
+  to another one to make room.
+- **The inventory no longer freezes after you enter the item box with the left
+  arrow.** It happened if you had picked something up through "Use" before: the
+  next item you confirmed got no answer.
+- **F5 no longer saves when it should not.** With a countdown running, the save
+  came back without it; in the moment before the death screen, it came back with
+  a dead character; and it could open in the middle of a scene. If F5 does
+  nothing, wait until the moment is over. Enemies in the room do not stop it.
+- **The item box only opens over the inventory.** Near a typewriter, Home or a
+  click of the left stick could open it unseen while you were walking, and your
+  partner's side then showed the box the next time you looked.
+- **What you pick up joins the pile you already have** when there is an empty
+  slot before it. It used to start a second pile.
+- **Quick taps count.** A short press of Down on the bottom row could get lost,
+  and with the two characters on different pages a few of them did nothing.
+- **After a Combine, the commands belong to the item you are pointing at.**
+  Confirming very quickly could open those of another one.
 
 ## Technical
 
-- Leave: phase 9 of the item screen (`0x005E4953`) is the question "leave this
-  item here?", not the screen closing. The window went back to the equipped
-  weapon while it was up, and phase 10 put down the slot number the screen had
-  kept. Every phase from 2 on now holds the window still.
-- Pictures: the panel is only drawn when `0x005E7240` runs, while the name of
-  an item and every action come live from the bag. The mod notes which slots
-  were on the panel at the last draw and has it drawn again when they are not
-  the ones in view.
-- Weapon in hand: only "Exit" puts the phase of the item list back to zero
-  (`0x005E364E`). After any other way out the mod took the inventory for open,
-  and the game, asking for the equipped weapon as it closed (`0x005D7FA0`), was
-  told there was none. The mod now goes by the screen, the reason for closing
-  and whether the screen is on show.
-- Save: the game copies its own two bags into the slot (`0x004DDDD0`) after
-  the mod is told of the save, and they held what the last accessor call had
-  left. They are published again at that moment.
-- Load: the slot is already in memory when the mod is told of the load, so the
-  record is compared with the saved six on the spot. An exact match is used, a
-  near one is merged with nothing dropped, and one of another save is left
-  alone. The box no longer depends on the bags matching.
-- Recovery: the game's table of objects (`[0xDCC010]`) says which items were
-  ever picked up and which lie somewhere, and the story flags (`[0xDCC014]`)
-  what each was used for. The list has 51 items, checked against the scripts
-  of every room. It only acts while the player is in control, between two
-  frames, and after five looks in a row agree.
-- Exchange: `count_empty` answers the exchange handler (`0x005E41F7`,
-  `0x005E4204`) for the page in view, which is where the game swaps and tidies
-  the bag, instead of the emptiest page of the store.
+- Right column: stepping back onto the right half of a pair was an `inc` that only
+  works with the selection still on the left. In each of the three lists it is
+  now an `or` with the 1 already in the register (`0x005E213C`, `0x005E4D2F`,
+  `0x005E3D2D`).
+- Down on the bottom row: the game's own refusal of the key (`0x005E20E2`,
+  `0x005E4CD5`, `0x005E3CA5`) is what scrolls now, not a look at the keyboard every
+  40 ms. Settling the selection on a pair, and holding a row still during a
+  Combine, moved to the game's thread as well.
+- Pairs on a full page: the game's tidying of the six (`0x004DA9D0`) ends the
+  process when they do not fit. Everything that changes a bag goes through it, so
+  room is made there.
+- Item box by arrow: leaving the box closes the last command list by its number
+  (`menu+0x32C`), and lists 8 and 9 never finish closing outside a pickup. Going
+  in by arrow now leaves a number there that is no list.
+- Searching the bag (`0x004DB130`): only the routine that takes an item away uses
+  the slot it is told, so for every other caller the window goes back at once.
+  Two of them ask on every frame, for a shaft key and for the ice pick, and had
+  the mod writing sixty lines a second to its log.
+- F5: the same questions as the typewriter (`0x0057A9D0`) and the inventory
+  button (`0x00608B40`), except for the one about enemies.
 - The facts behind all of these are in `docs/game-internals.md`.
 
 ## Before you play
