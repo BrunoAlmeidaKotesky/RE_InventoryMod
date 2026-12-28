@@ -743,11 +743,22 @@ that does is push the current or pending phase onto the stack and record the
 new one as pending. `0x0060D780` is the matching getter: `add ecx, 0xB8; jmp
 0x008EDBB0`, which returns `+0x14`.
 
-Phases seen as immediates at the call sites: 1 is the game in play (the
-routine at `0x0054F620` shows a message only after `cmp eax, 1` on the
-getter's answer), 2 a message, 4 a door, 5 the inventory, 6 the save screen;
-9, `0xA` to `0x11`, `0x14` and `0x15` are set by scripts and by the player's
-own code and have not been named.
+The table at `0xDAEEE0` has one object for each phase, and the game's own class
+names say what they are:
+
+| Phase | Class | | Phase | Class | |
+|---|---|---|---|---|---|
+| 0 | Init | | 12 | Movie | |
+| 1 | Main | the game in play | 13 | Event | |
+| 2, 3 | Message, MessageImm | | 14 | Dead | "You Are Dead" |
+| 4 | DoorLoad | | 15 | Opening | |
+| 5 | SubScreen | the inventory | 16 | StaffRoll | |
+| 6 | Save | | 17 | Ranking | |
+| 7 | UpCut | a close-up | 18, 19 | WeskerTitle, WeskerRanking | |
+| 8 | Option | | 20, 21 | OmakeTitle, OmakeResult | Leech Hunter |
+| 9 | Change | switching characters | 22 | PlayDemo | |
+| 10 | EventDemo | a scene | 23 | Exit | |
+| 11 | Map | | | | |
 
 The message routine at `0x0054F620` is the game's own test of whether the
 player may be interrupted. After `cmp eax, 1` on the current phase it
@@ -804,6 +815,53 @@ Phase 6 outlives what is seen of it. Watched on 2026-12-28 by reading the
 phase through a save: the list is gone about seven seconds after the key, and
 the phase stays 6 for another ten before 1 comes back. The inventory does not
 open until then. It is the same after a typewriter, and with nothing saved.
+
+Phase 6 ends with 1 for a screen that was left (the count of saves, raised on
+the way in, is put back) or 2 for a save that was made. After a save it takes one
+ink ribbon from the played character's bag, if there is one (`0x0060BAD2` to
+`0x0060BB30`), whoever asked for the screen. Leech Hunter is let off that.
+
+### When the typewriter says no
+
+`save_point` (`0x0057A9D0`) does not ask its question, and answers with message
+`0x1C`, while any of these is so:
+
+- one of the two countdowns of the script manager, `[0xDCBEBC]+0x2C` and
+  `+0x30`, is not -1.0;
+- bit 12 of the state word is set (see "Holding the player still");
+- a living enemy shares the room of the played character (`0x004ECAB0`) or of
+  the partner (`0x004ED8A0`).
+
+The first countdown is `TimeAttack` (`0x0056AB70`), in thirtieths of a second,
+and `TimeAttackEnd` (`0x0056AC60`). The story has three stretches of it: the
+brakes of the train (`TimeAttack 6300 0`, in `tr00`), the rescue in the training
+facility (`TimeAttack 9000 1`, in every one of its rooms until `dm05` ends it) and
+the last fight (`TimeAttack 9000 0`, in `pl18`). None of this is in
+a slot of the save: a save made in the middle comes back with no countdown.
+
+Save anywhere asked for less than the typewriter until v1.5.1, and saved in the
+middle of all three. It also saved between the last bite and the death screen,
+which is about 0.7 s of phase 1 with a life of 0: the save that makes opens on a
+dead character. It now asks what the typewriter asks except for the enemies,
+which are left out on purpose, and in the story only.
+
+### When the inventory button counts
+
+Phase 1 (`0x00608B40` to `0x00609440`) goes through all of this before the
+button is heard, and it is the shortest list there is of when the player is
+free to do something:
+
+- bits `0x2303` of the state word are clear: 1 and 8 at `0x00608F35`, 9 at
+  `0x00608F6D`, 0 at `0x00608F93`, 13 at `0x00608FB9`;
+- what is being played is not 2;
+- `[[0xDCF344]+0x70]+0x48` is not 2 (`0x00625C80`);
+- `0x005D7550` agrees, which asks `0x004EC1E0([0xDCBF3C], 4)`.
+
+`0x004EC1E0` answers eleven kinds of question about the played character (table
+`0x4EC614`): 0 is switching characters, 4 the inventory, 5 the map, 10 leaving
+an item (`0x005E7BAF`). For 4, 5 and 6 (`0x004EC372`) it is free when the word at
+`[character+0x67B8]+8` is 0 and the one at `+0xC` is not from 7 to 13. Those are
+what the character is doing; which number is which was not looked up.
 
 ### Save rooms and their labels
 
@@ -895,14 +953,46 @@ sent up in a dumbwaiter is kept here too, as sixteen flags read as a number:
 the item's id, from flag 288 on the train and from 432 in the laboratory.
 
 A key is only offered for discarding once every door on its own list is open:
-`key_check` (`0x00579610`) answers 0 when every flag of that list is on.
+`key_check` (`0x00579610`) answers 0 when every flag of that list is on. The
+lists hang from `0xD97A10`, eight bytes a key: its id as a word, then a pointer
+to the flags, words up to `0xFFFF`. That is also how the table itself ends.
+
+| Key | Flags |
+|---|---|
+| 64 | f0.4 |
+| 65 | f0.1 |
+| 67 | f0.43 |
+| 68, 108 | f0.27, f0.37 |
+| 70, 110 | f0.35 |
+| 103 | f0.2 |
+| 114 | f0.0, f1.18, f1.20 |
 
 ### What is being played
 
 `[0xDCBE9C]+0x5C`: 0 the story, 1 Leech Hunter, 2 the other. `+0x34` beside it
 is the difficulty, which is easy to take for it. `0x00A885B0` answers `ecx +
 0x50` and its callers compare `[eax+0xC]` with 1; the way to the title screen
-puts it back to 0 (`0x0040534C`).
+puts it back to 0 (`0x0040534C`). With 2 the bags are emptied and neither the
+inventory nor the map opens; it is most likely the demonstration the title screen
+falls into. None of it is in the save.
+
+The placement tables go by difficulty, 0 to 2, and Leech Hunter has the fourth
+to itself (`0x0060B2FD`). No other number is ever used: the four places that
+write the difficulty write 0, 1 or 2 (`0x005EC9E8`, `0x005ECA1B`, `0x005ECA4E`,
+`0x005ED96F`).
+
+The game is made of parts that replace one another whole: the object at
+`[0xE2D8C0]` jumps to one through `+0x28` of its vtable. The start screen is
+`0xDCC110`, the title `0xDCC140`, the game `0xDCBFE4`, Leech Hunter's own start
+and title `0xDCC024` and `0xDCC04C`. The title's menu (`0x005ECA90`) writes at
+`[0xDCBE9C]+0x74` which new game it is, 1 or 2, and jumps to the game; or jumps
+to Leech Hunter's start, which writes 3 on its way. Both 1 and 2 are the story to
+`+0x5C`, and both begin with Rebecca alone in room 7.
+
+A room can have a later version with a number of its own: 18 to 35 are the train
+over again, 77 is the hall (36) as Leech Hunter starts in it, 72 is 47. The room
+object holds both, its own number at `+0xC` and the first version's at `+8`, and
+everything that lies in a room, and its script, goes by `+8`.
 
 A new story always starts with the same two bags (`0x004DDA30`): Rebecca's
 handgun with 15, 30 rounds and item 123; Billy's with 15, a knife, 15 rounds
@@ -925,6 +1015,12 @@ tests under "Opening the save screen" looks at. Bit 0 is `anim_stop`
 (`0x0056CC82`) and `Demo_Start` (`0x00571C9A`), cleared by `PlayerContinue`
 (`0x0056C72D`). A script that takes an item away and plays the scene of its
 use holds the player for all of it.
+
+The same word has three more that stop the inventory button: 13 is
+`ControlPause` (`0x00574A32`, cleared at `0x00574AB2`), 8 and 9 are two timers of
+the room manager (`0x00608C41`, `0x00608D0C`; `0x00610FC0` starts one). Bit 14
+goes with `CharPause` and `EventPhaseIn` and stops nothing by itself. Bit 12 only
+keeps the typewriter shut, and nothing was found that sets it.
 
 ### Life, and losing it
 
@@ -1136,7 +1232,7 @@ the printable strings on it. It is how the assertion above was found.
 | 4 | `0x005E2F31` | a move between the parts of the screen |
 | 5, 6 | `0x005E2F6C`, `0x005E2FA5` | the action submenu opening, then shown: Use, Equip, Combine, Examine, Leave, Exchange (table `0x5E57D8`) |
 | 7 | `0x005E3B74` | exchange, partner side; `+0x2BC` moves, `+0x2B4` is frozen |
-| 8 | `0x005E4469` | splitting ammunition out of a weapon |
+| 8 | `0x005E4469` | giving part of a pile: `+0x324` is how many, chosen by number |
 | 9 | `0x005E4953` | the question "leave this item here?" |
 | 0xA | `0x005E49F0` | the item being put down: see below |
 | 0xB | `0x005E4BBA` | choosing the second item of a Combine: `+0x2B8` moves, `+0x2B4` holds the first item |
@@ -1155,6 +1251,21 @@ the window back to the equipped weapon while the question was up. An item
 dropped from any other page left the item at the same place on the weapon's
 page instead: a hookshot, a handgun. Every phase from 2 on now holds the
 window still.
+
+**When Leave is refused**, in the order it is asked (`0x005E3899`):
+
+| Message | Why |
+|---|---|
+| `0x40` | a leech charm, 90 or 91 (`0x005DCA60`) |
+| `0x2E` | the character is in no state to (`menu+0x28D`, question 10 of `0x004EC1E0` when the screen was opened) |
+| `0x14` | an item that is never left (`0x004DCA70`), or no free spot on the floor near enough (`0x004DEC90`, its answer kept at `menu+0x398`, -1 for none) |
+| `0x43` | no free entry in the table of things (`0x004DE4A0` answers 1) |
+| `0x44` | ten things lying in the room already, the game's own among them (`0x004DED50`; it answers 2) |
+
+The spots are the room's, and the one the game picks can be two metres away.
+None of it looks at the bag. The table has 1000 entries for things lying about
+and most of them are free (716 at the start of Leech Hunter), so the ten always
+come first.
 
 Confirming an item in phase 2 (`0x005E3825`) copies `+0x2B4` into `+0x2B8` as
 the starting point of a second cursor and opens the submenu (phases 5, 6).
@@ -1307,7 +1418,9 @@ box's in `esi` (slot `[edi+0x2BC]`), and their widths at `[esp+0x20]` and
    (`0x005E4204`), less one on a side whose chosen slot is empty. Only when
    the widths differ, and the side about to receive the two-slot item has
    nothing left, does it refuse, with message `0xC`.
-3. `0x005DCA30`: ammunition onto its own weapon goes to phase 8, the split.
+3. `0x005DCA30`, asked both ways round (`0x005E4309`, `0x005E4317`): something
+   that comes in numbers (32 to 41, 14 and 55), for an empty place or for more of
+   the same, goes to phase 8, where the player says how many.
 4. `0x004DDFC0` swaps the two slots, unequips a weapon that changed hands, and
    has both bags tidied (`0x004DE0AD`).
 
@@ -1465,16 +1578,28 @@ of phase 3, which takes another path when it is set.
 ### Using an item where one stands
 
 "Use" is decided by the room's script, not by the bag. The script manager
-`[0xDCBEBC]` keeps the script of the room at `+0x110`. `0x0057E9F0(spot,
-item)` says whether anything in it takes that item at that spot, and
-`0x0057EA30(spot, item)` (called at `0x005E352E`) starts it. Both write the
+`[0xDCBEBC]` keeps the scripts at `+0x110`. `0x0057E9F0(room, item)` says
+whether anything in that room's script takes the item now, and
+`0x0057EA30(room, item)` (called at `0x005E352E`) starts it. Both write the
 item's id to `[0xDCBEBC]+0x5C`, where the script's own conditions read it, and
-go over the entries the script has for the spot (`0x0057FDE0` counts them,
-`0x0057FD70` hands out one).
+go over the entries of the script (`0x0057FDE0` counts them, `0x0057FD70` hands
+out one). The room is the word at `[0x0061A2B0([0xDCBF40])+0x9914]`, written
+once when the room is made (`0x0061E2A4`): the number of its first version, 4
+in room 28.
 
-The spot is the word at `[0x0061A2B0([0xDCBF40])+0x9914]`, `-1` for none. The
-world writes it as the player walks, so it does not change while the inventory
-is open.
+An entry for an item is of kind 8 and carries two numbers: the surface to be
+faced, or `-1` to ask nothing at this point, and the item. Its check
+(`0x00564840`) also wants the room in phase 5, the inventory. The entry then
+answers for itself: it begins with `SubItemJp` (command 65), which with the
+inventory up jumps to a few commands that end in `SubItemRet`, and the item is
+accepted when they leave 0. The films of the projector in room 39 ask there for
+what the character has in front (`ResSurfFront`, the word at character
+`+0x16E4`, `-1` for nothing). The game writes that word as the player moves, so
+it stays as it was while the inventory is open.
+
+The same check answers when a scene opens the inventory for the player to
+choose something (`Sub_ReadySelect`, manager mode 3). There the list opens no
+commands: confirming on an item is the "Use" itself.
 
 No slot number goes along. The script takes the item away afterwards by its id
 (`item_sub`, command 63), whichever page it is on: see "Taking an item away".
@@ -1527,7 +1652,12 @@ is theirs (`0x005AF330`), the partner otherwise. Then sums the counts of the
 slots whose id matches (`0x005AF3B8`, `0x005AF3D6`). Called from
 `0x005AF8E0` at `0x005AF9E4` (character 2, item `0x5B`) and `0x005AF9F5`
 (character 5, item `0x5A`); the sums go to `+0x2BC`, `+0x2C0` and `+0x2C4` of
-a screen object. Which mode shows that total has not been confirmed.
+a screen object, the result screen of Leech Hunter.
+
+The mode counts the charms a second way: `0x004DD860` adds the same two sums
+through `0x004DD6A0`, which reads the game's own two bags. The door at
+`0x00552BE0` asks it for 90, and the end of the mode (`0x00403931`) for the total
+its achievements go by.
 
 ### Equipping the partner: `0x0057F5A0`
 
