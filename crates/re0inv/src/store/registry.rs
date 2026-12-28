@@ -1492,4 +1492,57 @@ pub(crate) mod tests {
             assert!(back.contains(&id), "{id:#x} did not survive the reload: {back:?}");
         }
     }
+
+    // --- What the game does with the bag as soon as a save is loaded ---
+
+    const RIBBON: i32 = 55;
+
+    /// The game's `find_item` over the six it was handed, and then over the
+    /// other pages the way the hook shows them.
+    fn game_finds(view: *mut Bag, id: i32) -> usize {
+        let look = || {
+            let six = unsafe { read(view) }.items;
+            six.iter().position(|item| item.id == id).map_or(-1, |slot| slot as i32)
+        };
+        let slot = if look() == -1 { probe_positions(view, look).unwrap_or(-1) } else { look() };
+        usize::try_from(slot).unwrap_or_else(|_| panic!("the game does not find {id}"))
+    }
+
+    /// A save made with an ink ribbon spends it when it is loaded: the bag is
+    /// asked for and searched (`0x0060F1B2`), asked for again, and searched
+    /// once more by the routine that takes one away (`0x004DB910`). The weapon
+    /// is on the first page here, the hookshot and the ribbon on the second,
+    /// and the bag has just been put back from the side file.
+    #[test]
+    fn the_ribbon_spent_on_load_costs_nothing_else() {
+        let _turn = serial();
+        let owner = fresh_owner();
+        let everything = [HANDGUN, 0x10, 0x11, 0x12, 0x13, 0x14, HOOKSHOT, TAIL, 0x40, 0x41, RIBBON, 0x42];
+
+        game_writes(owner, FIRST, &everything[..6]);
+        unsafe {
+            let own = (owner + FIRST) as *mut Bag;
+            let mut bag = read(own);
+            bag.equipped_index = 0;
+            write(own, &bag);
+        }
+        stage(vec![record(FIRST, &everything)]);
+
+        game_finds(view_of(owner, FIRST), RIBBON);
+
+        let view = view_of(owner, FIRST);
+        let slot = game_finds(view, RIBBON);
+        game_clears(view, slot);
+        game_organizes(view);
+
+        let mut left = store_ids(owner, FIRST);
+        let mut expected = everything.map(|id| if id == RIBBON { 0 } else { id }).to_vec();
+        left.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(left, expected);
+
+        // And the weapon is back in hand.
+        let bag = unsafe { read(view_of(owner, FIRST)) };
+        assert_eq!(bag.items[bag.equipped_index as usize].id, HANDGUN);
+    }
 }
