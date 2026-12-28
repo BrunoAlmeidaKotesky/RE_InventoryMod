@@ -503,11 +503,12 @@ pub fn positions() -> Vec<(usize, usize, usize, usize)> {
 /// bags into it (`0x004DDDD0`, called at `0x006138D6`; this runs at
 /// `0x006136D9`). Those bags are brought up to date here. They hold what the
 /// view held the last time the game asked for it, and the game goes on
-/// writing into the view after that: closing the inventory reorganizes the
-/// six it was handed, and with one character alone nothing asks for them
-/// again before a save made on the spot. The save then held one version of
-/// the six and the record another, the two did not match on load, and
-/// everything outside the window was dropped.
+/// writing into the view after that: a shot takes a round out
+/// (`0x004DB9C0`), a reload or a Combine tidies the six up (`0x004DA9D0`).
+/// With one character alone nothing may ask for them again before a save
+/// made on the spot. The save then held one version of the six and the
+/// record another, the two did not match on load, and everything outside the
+/// window was dropped.
 pub fn snapshot() -> Vec<(usize, usize, Vec<Item>)> {
     let Ok(mut registry) = REGISTRY.lock() else {
         return Vec::new();
@@ -1453,13 +1454,14 @@ pub(crate) mod tests {
     }
 
     /// The report: "lost my grappling hook on the start when I reloaded the
-    /// game". Closing the inventory organizes the six the game was handed,
-    /// and with one character alone nothing asks for that bag again before a
-    /// save made on the spot. The game then saved its own copy from before,
-    /// the record described the six from after, and on load the two did not
-    /// match: everything outside the window was dropped, and the box with it.
+    /// game". A shot, a reload or a Combine writes into the six after the
+    /// game was handed them, and with one character alone nothing may ask for
+    /// that bag again before a save made on the spot. The game then saved its
+    /// own copy from before, the record described the six from after, and on
+    /// load the two did not match: everything outside the window was dropped,
+    /// and the box with it.
     #[test]
-    fn a_save_right_after_the_inventory_closes_brings_everything_back() {
+    fn a_save_right_after_the_game_last_wrote_the_bag_brings_everything_back() {
         let _turn = serial();
         let owner = fresh_owner();
 

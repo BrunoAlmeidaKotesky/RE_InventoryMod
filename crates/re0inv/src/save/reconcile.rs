@@ -6,11 +6,11 @@
 //! them is all there is to do.
 //!
 //! Versions up to 1.5.0 could write the two a step apart: the game saved the
-//! six as they were before its last tidying up, and the record held them as
-//! they were after. Those saves are out there. The old answer to six that
-//! were not found was to throw the record away, which cost the player every
-//! item outside the window. Here the two are put together instead, and
-//! nothing either of them holds is lost.
+//! six as they were the last time it had asked for them, and the record held
+//! them as they had become since, a round fewer or tidied up. Those saves are
+//! out there. The old answer to six that were not found was to throw the
+//! record away, which cost the player every item outside the window. Here the
+//! two are put together instead, and nothing either of them holds is lost.
 
 use crate::game::inventory::{is_two_slot, Item, BAG_SIZE, SLOT_TWO_FILLER};
 use crate::store::registry::matching_position;
@@ -190,8 +190,8 @@ mod tests {
         assert_eq!(fit(&record, 0, &six([10, 13, 14, 15, 16, 17])), Fit::Exact(4));
     }
 
-    /// What 1.5.0 left behind when the inventory was closed and the game
-    /// saved on the spot: the same six in another order, the filler counted
+    /// What 1.5.0 left behind when the game had tidied the six up and saved on
+    /// the spot: the same six in another order, the filler counted
     /// differently, and a page of items behind them.
     #[test]
     fn the_same_six_in_another_order_keep_everything_behind_them() {
