@@ -994,6 +994,14 @@ over again, 77 is the hall (36) as Leech Hunter starts in it, 72 is 47. The room
 object holds both, its own number at `+0xC` and the first version's at `+8`, and
 everything that lies in a room, and its script, goes by `+8`.
 
+Which one is loaded is up to `0x0061FE90(room)`. The object `0x0059FA50([0xDCFFFC])`
+hands out keeps, for 38 of the rooms, a list of flags and of the room each one
+stands for, and the first flag that is set decides: for the hall, f0.144 for 77
+and then f0.26 for 46. With none of them set it is the room itself. A scene
+belongs to the version it was written for. Run in a later one it can put someone
+at a place that is not there, and the game closes when it looks for a camera
+(`0x00618C99`).
+
 A new story always starts with the same two bags (`0x004DDA30`): Rebecca's
 handgun with 15, 30 rounds and item 123; Billy's with 15, a knife, 15 rounds
 and the lighter, item 105. `0x004DD880` then adds what a finished game
@@ -1380,6 +1388,27 @@ narrower searches `0x004DBD60` and `0x004DBDB0`, the assertion routine
 `0x004DBE2E`. None of the mod's seven detours is reachable from it, so the
 sweep cannot re-enter the mod on the same thread.
 
+Twelve calls reach it, all direct (no pointer to it exists in code or data).
+Two are the screen's own and are never swept for. Of the other ten only one
+uses the slot number it gets:
+
+| Return address | Who asks | Uses the slot |
+|---|---|---|
+| `0x004DB958` | `0x004DB910`, taking an item away | yes: `0x004DC3E0`, then `organize` |
+| `0x004F33FB`, `0x004F3440` | a character holding a shaft key in its lock, **every frame** | no |
+| `0x005060B4`, `0x005060FC` | the same, for the motion `0xA4` | no |
+| `0x00564BD4` | the check of script entries of kind 10 (`0x00564AF0`), **every frame in the room** | no, only that it is 0 to 5 |
+| `0x00579418` | the script command `item_check` | no |
+| `0x0057AD38` | the typewriter, for a ribbon | no |
+| `0x0060BAFE`, `0x0060F1BE` | spending the ribbon: they ask, then call `0x004DB910`, which searches again | no |
+
+So the window is only left on the item for the first. For the rest it goes back
+where it was: with it left there, the next question about the bag brought it
+back to the weapon in hand, and the two that ask every frame had it going to
+and fro sixty times a second, with nothing in hand as far as the view told for
+most of each frame. Aiming and shooting worked all the same. The one entry of
+kind 10 in the game is in room 12 of the train, and waits for the ice pick.
+
 ### Which callers may have the window moved
 
 `first_empty` has four callers. Two place a two-slot item and one a single
@@ -1601,12 +1630,56 @@ The same check answers when a scene opens the inventory for the player to
 choose something (`Sub_ReadySelect`, manager mode 3). There the list opens no
 commands: confirming on an item is the "Use" itself.
 
-No slot number goes along. The script takes the item away afterwards by its id
-(`item_sub`, command 63), whichever page it is on: see "Taking an item away".
+No slot number goes along to the script, but the screen itself empties the slot
+under the selection the moment the use is accepted (`0x005E34A5`, to
+`0x004DB270` with the cursor `+0x2B4`), before the scene begins. That is the slot
+of the six in view, so it is the right one on any page. Six items are spared:
+the hookshot, the lighter, `0x7B` and `0x72` (`0x005E3489`), and the two shaft
+keys, which take a path of their own (`0x005E34B6`): each fits one lock only,
+`0x7F` the one at surface 1 and `0x66` the one at surface 2, whoever holds it.
+The script's own `item_sub` (command 63) then finds nothing
+left to take, unless there is a second one of it, and a scene that does not want
+the item after all, or that asks whether to throw it away, hands it back with
+`item_get`: the wrong leech charm (rooms 103 and 107), the blue keycard in room
+2, the keycard in room 162.
 
-An event of the script is started from outside by `0x0057F7E0([0xDCBEBC],
-room, offset)`. Rooms 18 to 35 are the train a second time, and run the
-scripts of rooms 0 to 17.
+Of the 47 entries where the story takes an item this way, 45 were gone through
+in the game on 2026-12-28 with the item on the second page: the item leaves or
+comes back as it should, nothing else moves, and control returns. The other two
+are a shaft key at the lock of the other one (room 164) and are never accepted.
+
+The game starts an event of the script with `0x0057F6F0([0xDCBEBC], room, offset,
+entry number, -1)`. `0x0057F7E0(manager, room, offset)` starts one without its
+number, and the game then stops at `0x0057D0E9` as soon as the character stands
+on an entry that acts by itself. Rooms 18 to 35 are the train a second time, and
+run the scripts of rooms 0 to 17.
+
+### When the two are apart
+
+Flag f0.48 says that the partner is around, f0.54 that they are not. Three
+scenes split the pair:
+
+| Where | What happens to the one who is gone |
+|---|---|
+| Basement of the training facility (room 65) | Held in the same room until the boss there is dead; the hand of whoever fell is emptied (`PlayerEquip`, `0x0056C3D0`) |
+| Church (room 88) | Stays in the church while the other one has five minutes to get there; together again in room 91 |
+| Cable car (room 102) | Taken out of the game by `SubDelete` (`0x0056FDD0`), until room 156 |
+
+Only the third one leaves a bag that nobody asks for, through any number of
+rooms and saves. The partner's entry waits under room 156 with the weapon that
+was in their hand written down in it, and the bag must still say the same when
+they are created again (`0x00512C60`): a hand changed in between closes the game
+at `0x005120B2`.
+
+Two scenes change who is played just to hand over an item, and change back: the
+empty battery in room 161 always goes to Rebecca, the keycard in room 153 to
+whoever is standing on the lift. If that one has no room, nobody gets it and it
+stays there to be taken.
+
+These were gone through on 2026-12-28 with twelve full slots on both sides, a
+weapon of the second page in hand and the box in use, all but the reunion in the
+basement, which waits for that boss. Every slot, hand and personal item was the
+same afterwards, other than the hand the basement empties.
 
 ## Walks of the six that needed a hook (audit of 2026-12-15)
 

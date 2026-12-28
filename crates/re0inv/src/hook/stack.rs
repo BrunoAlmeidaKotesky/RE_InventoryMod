@@ -69,7 +69,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::core::logging::{log_debug, log_info};
 use crate::game::inventory::Bag;
-use crate::store::registry;
+use crate::store::registry::{self, Rest};
 use crate::store::window::Window;
 
 /// Changes for a merge logged before going quiet.
@@ -242,8 +242,8 @@ fn seek_pile(bag: *mut Bag, item_id: i32, mut ask: impl FnMut() -> bool) -> Seek
     let mut as_slot = || if ask() { 0 } else { -1 };
 
     // The box is storage of the same kind, kept outside the registry.
-    let found = registry::probe_positions(bag, &mut as_slot)
-        .or_else(|| crate::feature::item_box::probe_positions(bag, &mut as_slot));
+    let found = registry::probe_positions(bag, Rest::OnTheFind, &mut as_slot)
+        .or_else(|| crate::feature::item_box::probe_positions(bag, Rest::OnTheFind, &mut as_slot));
 
     match found {
         Some(_) => Seek::Moved,

@@ -35,6 +35,7 @@ use std::sync::Mutex;
 
 use crate::core::logging::{log_info, log_warn};
 use crate::game::inventory::{Bag, Item, BAG_SIZE};
+use crate::store::registry::Rest;
 use crate::store::window::Window;
 
 /// Whether the partner panel is currently showing the box.
@@ -273,7 +274,7 @@ pub fn with_window<R>(view: *const Bag, action: impl FnOnce(&mut Window) -> R) -
 /// The same trick the inventory uses to answer "is this item in the bag" for
 /// slots outside the window, and needed here for the same reason: the game
 /// walks six slots and the box has many more.
-pub fn probe_positions(view: *const Bag, mut ask: impl FnMut() -> i32) -> Option<i32> {
+pub fn probe_positions(view: *const Bag, rest: Rest, mut ask: impl FnMut() -> i32) -> Option<i32> {
     let mut storage = STORAGE.lock().ok()?;
     let storage = storage.as_mut()?;
 
@@ -286,6 +287,7 @@ pub fn probe_positions(view: *const Bag, mut ask: impl FnMut() -> i32) -> Option
 
     let started_at = storage.window.position();
     let candidates: Vec<usize> = storage.window.positions().collect();
+    let mut found = None;
 
     for position in candidates {
         storage.window.set_position(position);
@@ -295,18 +297,23 @@ pub fn probe_positions(view: *const Bag, mut ask: impl FnMut() -> i32) -> Option
         // Safe to hold the lock across: the game's search reaches nothing
         // hooked (see registry::probe_positions).
         let answer = ask();
-        if answer >= 0 {
+        if answer >= 0 && rest == Rest::OnTheFind {
             return Some(answer);
         }
 
         bag = storage.read();
+
+        if answer >= 0 {
+            found = Some(answer);
+            break;
+        }
     }
 
     storage.window.set_position(started_at);
     storage.window.write_into(&mut bag);
     storage.write(&bag);
 
-    None
+    found
 }
 
 /// Moves the box's window by whole rows, and reports whether it moved.

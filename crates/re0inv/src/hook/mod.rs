@@ -183,6 +183,7 @@ pub unsafe fn install_all(addresses: &Addresses) -> Hooks {
     const FIND_ITEM_PROLOGUE: [u8; 5] = [0x83, 0xEC, 0x08, 0x56, 0x57];
 
     search::set_continue(addresses.bag_find_item_continue);
+    search::set_slot_user(addresses.find_item_slot_user);
     hooks.detour(
         "Bag::find_item",
         addresses.bag_find_item,

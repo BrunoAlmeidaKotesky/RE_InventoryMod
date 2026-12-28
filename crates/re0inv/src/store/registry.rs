@@ -968,6 +968,17 @@ pub fn with_view<R>(view: *const Bag, action: impl FnOnce(&mut Window) -> R) -> 
 /// this module for it.
 pub const VISIBLE_SLOTS: usize = BAG_SIZE;
 
+/// Where a search that found something leaves the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rest {
+    /// Showing what was found. The answer is a slot number, and whoever asked
+    /// is about to use it to reach into the six slots it can see: putting the
+    /// window back would invalidate the very number just returned.
+    OnTheFind,
+    /// Where it was. Whoever asked only wanted to know whether there is one.
+    WhereItWas,
+}
+
 /// Shows the window at each position in turn until `ask` is satisfied.
 ///
 /// This exists because the game answers "is this item in the bag" by walking
@@ -976,14 +987,9 @@ pub const VISIBLE_SLOTS: usize = BAG_SIZE;
 /// several special ids — the window is moved and the game's own answer is
 /// taken. Slower on a miss, and exactly as correct as the original.
 ///
-/// The window is left wherever the answer was found, deliberately: the answer
-/// is a slot number, and the caller is about to use it to reach into the six
-/// slots it can see. Putting the window back would invalidate the very number
-/// just returned.
-///
 /// Returns `None` when the pointer is not one of ours, or when no position
 /// satisfied `ask`; the window is then back where it started.
-pub fn probe_positions(view: *mut Bag, mut ask: impl FnMut() -> i32) -> Option<i32> {
+pub fn probe_positions(view: *mut Bag, rest: Rest, mut ask: impl FnMut() -> i32) -> Option<i32> {
     let mut registry = REGISTRY.lock().ok()?;
 
     let index = registry
@@ -998,6 +1004,7 @@ pub fn probe_positions(view: *mut Bag, mut ask: impl FnMut() -> i32) -> Option<i
 
     let started_at = entry.window.position();
     let candidates: Vec<usize> = entry.window.positions().collect();
+    let mut found = None;
 
     for position in candidates {
         entry.window.set_position(position);
@@ -1011,20 +1018,25 @@ pub fn probe_positions(view: *mut Bag, mut ask: impl FnMut() -> i32) -> Option<i
         // 0x0059B8D0. See docs/game-internals.md, "Searching the bag".
         let answer = ask();
 
-        if answer >= 0 {
+        if answer >= 0 && rest == Rest::OnTheFind {
             return Some(answer);
         }
 
         // Whatever the game left in the view during the search is its business
         // and not a change to record, so the bag is re-read rather than kept.
         bag = entry.read_view();
+
+        if answer >= 0 {
+            found = Some(answer);
+            break;
+        }
     }
 
     entry.window.set_position(started_at);
     entry.window.write_into(&mut bag);
     entry.write_view(&bag);
 
-    None
+    found
 }
 
 /// Sends every window back to the first slot.
@@ -1621,12 +1633,49 @@ pub(crate) mod tests {
     /// The game's `find_item` over the six it was handed, and then over the
     /// other pages the way the hook shows them.
     fn game_finds(view: *mut Bag, id: i32) -> usize {
+        game_looks_for(view, id, Rest::OnTheFind).unwrap_or_else(|| panic!("the game does not find {id}"))
+    }
+
+    fn game_looks_for(view: *mut Bag, id: i32, rest: Rest) -> Option<usize> {
         let look = || {
             let six = unsafe { read(view) }.items;
             six.iter().position(|item| item.id == id).map_or(-1, |slot| slot as i32)
         };
-        let slot = if look() == -1 { probe_positions(view, look).unwrap_or(-1) } else { look() };
-        usize::try_from(slot).unwrap_or_else(|_| panic!("the game does not find {id}"))
+        let slot = if look() == -1 { probe_positions(view, rest, look).unwrap_or(-1) } else { look() };
+        usize::try_from(slot).ok()
+    }
+
+    /// The character who holds a shaft key in its lock is asked for it sixty
+    /// times a second (`0x004F33F6`), and so is anybody with the ice pick in
+    /// room 12 of the train (`0x00564BCF`). With the key on the second page
+    /// the window went there and back every time, and for most of each frame
+    /// the game saw nothing in hand.
+    #[test]
+    fn being_asked_whether_something_is_there_moves_nothing() {
+        const KEY: i32 = 0x7F;
+        let _turn = serial();
+        let owner = fresh_owner();
+        game_writes(owner, FIRST, &[HANDGUN, 0x10, 0x11, 0x12, 0x13, 0x14]);
+        unsafe {
+            let own = (owner + FIRST) as *mut Bag;
+            let mut bag = read(own);
+            bag.equipped_index = 0;
+            write(own, &bag);
+        }
+        stage(vec![record(FIRST, &[HANDGUN, 0x10, 0x11, 0x12, 0x13, 0x14, 0x40, 0x41, 0, 0, KEY, 0x42])]);
+        let view = view_of(owner, FIRST);
+        let before = unsafe { read(view) };
+        let everything = store_ids(owner, FIRST);
+
+        assert!(game_looks_for(view, KEY, Rest::WhereItWas).is_some());
+        assert!(unsafe { read(view) } == before, "the view changed");
+        assert!(game_looks_for(view, 0x43, Rest::WhereItWas).is_none());
+        assert!(unsafe { read(view) } == before, "the view changed");
+        assert_eq!(store_ids(owner, FIRST), everything);
+
+        // The routine that takes it away needs to see it.
+        let slot = game_finds(view, KEY);
+        assert_eq!(id_at(view, slot), KEY);
     }
 
     /// A save made with an ink ribbon spends it when it is loaded: the bag is

@@ -77,6 +77,10 @@ pub struct Addresses {
     pub bag_find_item: usize,
     /// The fourth instruction of that function, where its prologue ends.
     pub bag_find_item_continue: usize,
+    /// Where the call in the routine that takes an item away (`0x004DB910`)
+    /// returns to. Outside the screen it is the only one of the ten callers
+    /// that goes on to use the slot: the others compare the answer with -1.
+    pub find_item_slot_user: usize,
     /// `bool __thiscall(Bag*, int id, int amount)` - whether the piles of
     /// that item among the six slots have room for the whole amount. Asked
     /// only by the slot-finding helper `0x004DAFB0` (`call` at `0x004DB0A4`),
@@ -356,6 +360,7 @@ const JAN_2025: Addresses = Addresses {
     menu_step_down: [0x005E_213C, 0x005E_4D2F, 0x005E_3D2D],
     bag_find_item: 0x004D_B130,
     bag_find_item_continue: 0x004D_B135,
+    find_item_slot_user: 0x004D_B958,
     bag_can_stack: 0x004D_BC70,
     bag_can_stack_continue: 0x004D_BC75,
     bag_has_ammo: 0x004D_B1D0,

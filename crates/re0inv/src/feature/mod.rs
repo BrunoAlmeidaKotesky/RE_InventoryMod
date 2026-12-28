@@ -81,6 +81,7 @@ pub mod recovery {
 pub mod item_box {
     use crate::core::logging::log_warn;
     use crate::game::inventory::{Bag, Item};
+    use crate::store::registry::Rest;
     use crate::store::window::Window;
 
     pub fn is_open() -> bool {
@@ -137,7 +138,7 @@ pub mod item_box {
         None
     }
 
-    pub fn probe_positions(_view: *const Bag, _ask: impl FnMut() -> i32) -> Option<i32> {
+    pub fn probe_positions(_view: *const Bag, _rest: Rest, _ask: impl FnMut() -> i32) -> Option<i32> {
         None
     }
 }
