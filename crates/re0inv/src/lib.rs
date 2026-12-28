@@ -305,6 +305,7 @@ fn lock_states() -> Vec<(&'static str, &'static str)> {
     let mut states = vec![("log", logging::lock_state())];
     states.extend(store::registry::lock_states());
     states.extend(hook::panel::lock_states());
+    states.extend(core::input::lock_states());
     states.extend(feature::item_box::lock_states());
     states.extend(feature::recovery::lock_states());
     #[cfg(any(feature = "expanded", feature = "itembox", feature = "saveanywhere"))]

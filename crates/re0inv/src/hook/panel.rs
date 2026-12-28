@@ -281,12 +281,32 @@ const STEP_SHOWING: i32 = 4;
 /// the next vertical move restores.
 const OFFSET_COLUMN_PREFERENCE: usize = 0x2C4;
 
+/// The first item is the personal one, and not the one at `+0x2B4`.
+const OFFSET_PERSONAL_CHOSEN: usize = 0x2C8;
+
 /// The menu object, if the inventory has been drawn at least once.
 pub fn menu() -> Option<usize> {
     match MENU.load(Ordering::Relaxed) {
         0 => None,
         address => Some(address),
     }
+}
+
+/// Whether the first item of a Combine is the one `+0x2B4` names.
+///
+/// It is not when that is the personal item, nor when it is something still
+/// being taken: "Use" on the question opens the same list, and the thing in
+/// hand is kept apart from the bag, at `+0x390` (`0x005DC4A2`-`0x005DC4E9`).
+pub fn first_item_is_in_the_bag() -> bool {
+    let personal = menu()
+        .and_then(|menu| crate::debug::memory::read_array::<1>(menu + OFFSET_PERSONAL_CHOSEN))
+        .map(|b| b[0]);
+    names_a_slot(personal, mode_of_screen())
+}
+
+/// What cannot be read counts as the common case, where a row is held for it.
+fn names_a_slot(personal: Option<u8>, mode: Option<i32>) -> bool {
+    personal != Some(1) && !matches!(mode, Some(MODE_TAKING_FIRST..=MODE_TAKING_LAST))
 }
 
 /// Where the selection is, as the game sees it.
@@ -1027,7 +1047,7 @@ pub fn snapshot() -> Option<Snapshot> {
         flags: [
             byte(OFFSET_COLUMN_PREFERENCE)?,
             byte(OFFSET_COLUMN_PREFERENCE + 1)?,
-            byte(0x2C8)?,
+            byte(OFFSET_PERSONAL_CHOSEN)?,
         ],
         gates: [byte(0x289)?, byte(OFFSET_EXCHANGE)?],
         mode_of_screen: mode_of_screen(),
@@ -1126,6 +1146,19 @@ pub unsafe fn pull_left(selection: Selection, from: i32) {
     if slot.compare_exchange(from, from - 1, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
         ((menu + column) as *mut u8).write_volatile(1);
     }
+}
+
+/// Puts a selection on another row, where the item it was on is shown now.
+/// The column is the same, so the byte that says which one it belongs in goes
+/// on being true. Only if it is still on `from`, as above.
+///
+/// # Safety
+/// As `pull_left`.
+pub unsafe fn move_row(selection: Selection, from: i32, to: i32) {
+    let Some(menu) = live_menu() else { return };
+
+    let slot = AtomicI32::from_ptr((menu + selection.fields().0) as *mut i32);
+    let _ = slot.compare_exchange(from, to, Ordering::SeqCst, Ordering::SeqCst);
 }
 
 /// The state of this module's locks, for the hang report.
@@ -1263,8 +1296,17 @@ pub(crate) mod tests {
             self.put(OFFSET_CURSOR, slot);
         }
 
+        pub(crate) fn second_cursor(&mut self, slot: i32) {
+            self.put(OFFSET_SECOND_CURSOR, slot);
+        }
+
         pub(crate) fn partner_cursor(&mut self, slot: i32) {
             self.put(OFFSET_PARTNER_CURSOR, slot);
+        }
+
+        /// The selection on the personal item instead of on a slot.
+        pub(crate) fn personal(&mut self, chosen: bool) {
+            self.put(OFFSET_PERSONAL_CHOSEN, i32::from(chosen));
         }
 
         /// The object itself, for code that is handed it in a register.
@@ -1278,6 +1320,29 @@ pub(crate) mod tests {
         fn drop(&mut self) {
             MENU.store(0, Ordering::Relaxed);
         }
+    }
+
+    #[test]
+    fn a_first_item_outside_the_bag_names_no_slot() {
+        // The list, by itself or with the box, and whatever else opens it.
+        for mode in [None, Some(0), Some(3)] {
+            assert!(names_a_slot(Some(0), mode), "{mode:?}");
+            assert!(names_a_slot(None, mode), "{mode:?}");
+            assert!(!names_a_slot(Some(1), mode), "the personal item, {mode:?}");
+        }
+        // Something being taken.
+        assert!(!names_a_slot(Some(0), Some(1)));
+        assert!(!names_a_slot(Some(0), Some(2)));
+
+        let _turn = crate::store::registry::tests::serial();
+        let mut menu = FakeMenu::new();
+        assert!(first_item_is_in_the_bag());
+        menu.personal(true);
+        assert!(!first_item_is_in_the_bag());
+        // The bytes around it are not it.
+        menu.put(OFFSET_PERSONAL_CHOSEN, 0x0100);
+        menu.put(OFFSET_COLUMN_PREFERENCE, 0x01010101);
+        assert!(first_item_is_in_the_bag());
     }
 
     /// Each selection has a slot and a byte of its own, and the game's thread
@@ -1575,7 +1640,7 @@ pub(crate) mod tests {
         assert_eq!(panel.draws(), 1);
 
         panel.menu.phase(6);
-        assert!(registry::unpin(FIRST, Some(2)));
+        assert_eq!(registry::unpin(FIRST, Some(2)), Some(2));
         assert_eq!(panel.draws(), 1);
     }
 

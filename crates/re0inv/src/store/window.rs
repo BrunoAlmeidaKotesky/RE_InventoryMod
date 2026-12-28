@@ -595,10 +595,10 @@ impl Window {
     ///
     /// `keep` names a visible slot whose item should stay where it is on
     /// screen, if the plain window can show it there; otherwise the item is
-    /// merely kept in view.
-    pub fn unpin(&mut self, keep: Option<usize>) {
+    /// merely kept in view. The answer is the slot it is in now.
+    pub fn unpin(&mut self, keep: Option<usize>) -> Option<usize> {
         if self.pin.is_none() {
-            return;
+            return keep;
         }
 
         let kept = keep.and_then(|slot| self.store_index(slot).map(|index| (slot, index)));
@@ -617,6 +617,8 @@ impl Window {
             }
             None => self.position = self.position.min(self.max_position()),
         }
+
+        kept.and_then(|(_, index)| self.visible_slot(index))
     }
 
     /// Repairs the store, then moves the window back into range.
@@ -1180,7 +1182,7 @@ mod tests {
         assert_eq!(shown(&window), vec![8, 9, 2, 3, 10, 11]);
 
         // Slot 4 shows store index 10; the plain window at position 6 too.
-        window.unpin(Some(4));
+        assert_eq!(window.unpin(Some(4)), Some(4));
         assert!(!window.is_pinned());
         assert_eq!(window.position(), 6);
         assert_eq!(shown(&window), vec![6, 7, 8, 9, 10, 11]);
@@ -1190,8 +1192,20 @@ mod tests {
         again.scroll_rows(99);
         // Slot 4 is the pinned row: store index 4 cannot sit at slot 4 with an
         // even position past zero, so it is merely kept in view.
-        again.unpin(Some(4));
+        assert_eq!(again.unpin(Some(4)), again.visible_slot(4));
         assert!(again.visible_slot(4).is_some());
+
+        // Slot 0 shows store index 8, too near the end to be first in a plain
+        // window: it is a row down, and that is the answer.
+        let mut last = numbered(12);
+        last.pin_row(1);
+        last.scroll_rows(99);
+        assert_eq!(last.unpin(Some(0)), Some(2));
+        assert_eq!(shown(&last)[2], 8);
+
+        // With no row held nothing moves.
+        assert_eq!(last.unpin(Some(5)), Some(5));
+        assert_eq!(last.unpin(None), None);
     }
 
     #[test]

@@ -552,8 +552,19 @@ pub fn current_owner() -> Option<usize> {
 /// The bag offset of the character being played, for code that has to know
 /// which of the two stores the screen's own selection is over.
 pub fn played_offset() -> Option<usize> {
+    #[cfg(test)]
+    if let offset @ 1.. = PLAYED_IN_TESTS.load(std::sync::atomic::Ordering::Relaxed) {
+        return Some(offset);
+    }
+
     offset_for_id(played_id()?)
 }
+
+/// Whose turn it is where there is no game to ask, or zero. For tests that
+/// hold the registry's `serial` turn, which put it back.
+#[cfg(test)]
+pub(crate) static PLAYED_IN_TESTS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 
 /// The bag offset of the character not being played: the other of the two.
 pub fn partner_offset() -> Option<usize> {

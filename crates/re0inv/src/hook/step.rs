@@ -90,7 +90,7 @@ pub unsafe extern "C" fn end_stub() {
 }
 
 extern "C" fn settle() {
-    let _ = std::panic::catch_unwind(crate::core::input::settle_selection);
+    let _ = std::panic::catch_unwind(crate::core::input::settle);
 }
 
 #[cfg(test)]

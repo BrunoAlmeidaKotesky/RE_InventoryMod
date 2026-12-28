@@ -1114,6 +1114,20 @@ under it hands Use, Combine and Examine a different item than the one on
 screen. While a second item is being chosen (phase 0xB), the mod holds the
 row of `+0x2B4` in place and scrolls the other two rows over the rest of the
 store, so the first item keeps its slot wherever the second cursor goes.
+
+The row is held, and let go of, in the list's own step (`0x005E510E` and
+`0x005E1E8E`), and when it is let go of the selection goes with the item it was
+on. The mod's thread used to see to both, up to one of its looks later. With
+that thread held back on purpose, a confirm right after a Combine across pages
+opened the commands of one item over another, three times of three.
+
+The first item is not always at `+0x2B4`, and then there is no row to hold
+(`0x005DC4A2` to `0x005DC4E9`, and the same again in each routine of Combine).
+With `+0x2C8` at 1 it is the personal one, `bag+0x34`. With the manager in mode 1
+or 2 it is something still being taken, which "Use" on the question opens the
+list over: its id is at `menu+0x390` and its count at `+0x394`, apart from any
+bag.
+
 `+0x290` says which of the menu's screens is running, through the table at
 `0x5DCD90` (`0x005DCB60`): 0 the item list and the phases above, 1 Examine
 (`0x005DD910`, its step at `+0x298`), 2 taking an item (`0x005E1020`, its step

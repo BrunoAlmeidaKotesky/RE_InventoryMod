@@ -12,7 +12,7 @@
 //! list wraps instead, so everything is reachable by carrying on down.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::core::gamepad::{
@@ -83,8 +83,6 @@ pub fn run(ini: PathBuf, debug_keys: bool) {
     let mut last_cursor: Option<i32> = None;
     let mut last_phase: Option<i32> = None;
     let mut menu_was_open = false;
-    // The bag offset whose row is being held, while one is.
-    let mut held_row: Option<usize> = None;
     let mut last_fields: Option<panel::Snapshot> = None;
 
     loop {
@@ -159,19 +157,11 @@ pub fn run(ini: PathBuf, debug_keys: bool) {
             last_fields = fields;
         }
 
-        // While a second item is being chosen, the first one's row is held
-        // still, so the slot the game saved keeps naming it however far the
-        // rest of the store scrolls. Released the moment the choice is over.
-        let choosing_second = menu_open && panel::phase() == Some(panel::PHASE_SECOND_ITEM);
-        if choosing_second && held_row.is_none() {
-            held_row = hold_first_item();
-        } else if !choosing_second {
-            if let Some(offset) = held_row.take() {
-                registry::unpin(offset, panel::cursor().and_then(|c| usize::try_from(c).ok()));
-                log_info!("The held row is released.");
-            }
+        // The list sees to the row it holds in its own step. One that closed
+        // without another step still has to let go of it.
+        if !menu_open {
+            follow_the_choice();
         }
-        ROW_HELD.store(held_row.is_some(), Ordering::Relaxed);
 
         // Said once, to tell a controller that is connected and silent from one
         // that is not being read.
@@ -254,7 +244,11 @@ fn scroll_target() -> Option<Target> {
     match live_selection()? {
         // Choosing the second item of a Combine: allowed once the first
         // item's row is held still, which is what keeps `+0x2B4` true.
-        (_, Selection::Second) if !ROW_HELD.load(Ordering::Relaxed) => None,
+        (_, Selection::Second)
+            if panel::first_item_is_in_the_bag() && !row_is_held() =>
+        {
+            None
+        }
         (target, _) => Some(target),
     }
 }
@@ -278,8 +272,64 @@ fn live_selection() -> Option<(Target, Selection)> {
     }
 }
 
-/// Whether a row of the played bag is currently held still.
-static ROW_HELD: AtomicBool = AtomicBool::new(false);
+/// The offset of the bag that has a row held still, while one has.
+static HELD_IN: Mutex<Option<usize>> = Mutex::new(None);
+
+fn row_is_held() -> bool {
+    HELD_IN.lock().is_ok_and(|held| held.is_some())
+}
+
+/// The state of this module's lock, for the hang report.
+pub fn lock_states() -> [(&'static str, &'static str); 1] {
+    [("held row", crate::debug::hang::describe_lock(&HELD_IN))]
+}
+
+/// Everything the list needs set right on either side of the keys.
+pub fn settle() {
+    follow_the_choice();
+    settle_selection();
+}
+
+/// Holds the first item's row while the second item of a Combine is being
+/// chosen, so that the slot the game saved keeps naming it however far the
+/// rest of the bag scrolls, and lets go of it when the choice is over.
+///
+/// In the list's own step, so in the same frame the choice begins or ends.
+/// The mod's thread used to do it, up to a poll later, and a confirm that got
+/// in before it opened the commands of one item over the slot of another:
+/// "Leave" would have put down something else.
+fn follow_the_choice() {
+    let choosing = panel::phase() == Some(panel::PHASE_SECOND_ITEM)
+        && panel::first_item_is_in_the_bag();
+    let Ok(mut held) = HELD_IN.lock() else { return };
+
+    match *held {
+        None if choosing => *held = hold_first_item(),
+        Some(offset) if !choosing => {
+            *held = None;
+            release_first_item(offset);
+        }
+        _ => {}
+    }
+}
+
+/// Lets the rows follow one another again, with the selection still on the
+/// item it was on, wherever that is shown now.
+fn release_first_item(offset: usize) {
+    let on = panel::cursor();
+    let now = registry::unpin(offset, on.and_then(|slot| usize::try_from(slot).ok()));
+    log_info!("The held row is released.");
+
+    // Closed in the middle of the choice: no selection to keep, and by now
+    // maybe no menu to keep it in.
+    if !panel::is_open() {
+        return;
+    }
+    if let (Some(from), Some(to)) = (on, now) {
+        // Safety: the list is up.
+        unsafe { panel::move_row(Selection::Played, from, to as i32) };
+    }
+}
 
 /// Holds the first item's row; returns the bag offset it was held in.
 fn hold_first_item() -> Option<usize> {
@@ -483,4 +533,129 @@ pub fn scroll_or_wrap() {
 fn toggle_box() {
     crate::feature::item_box::open_from_key();
     panel::request_redraw();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::inventory::Item;
+    use crate::hook::accessor::PLAYED_IN_TESTS;
+    use crate::hook::panel::tests::FakeMenu;
+    use crate::store::registry::tests::{fresh_owner, game_writes, serial, view_of, FIRST, SECOND};
+    use std::sync::atomic::Ordering;
+
+    /// The list up over a bag of twelve things, 1 to 12, with the partner's
+    /// next to it holding the same.
+    struct List {
+        menu: FakeMenu,
+        _turn: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl List {
+        fn new() -> List {
+            let turn = serial();
+            let owner = fresh_owner();
+            for offset in [FIRST, SECOND] {
+                game_writes(owner, offset, &[1, 2, 3, 4, 5, 6]);
+                registry::with_view(view_of(owner, offset), |window| {
+                    for index in 6..12 {
+                        window.store_mut().set(index, Item { id: index as i32 + 1, count: 1 });
+                    }
+                });
+            }
+            PLAYED_IN_TESTS.store(FIRST, Ordering::Relaxed);
+
+            let mut menu = FakeMenu::new();
+            menu.phase(panel::PHASE_BROWSING);
+            List { menu, _turn: turn }
+        }
+
+        /// The six in view, as the game sees them.
+        fn shown(&self) -> Vec<i32> {
+            (0..BAG_SIZE).filter_map(|slot| registry::item_in_view(FIRST, slot)).map(|item| item.id).collect()
+        }
+
+        /// Confirms Combine on `slot`, as the game does: the second selection
+        /// starts where the first is, and the step comes to its end.
+        fn combine(&mut self, slot: i32) {
+            self.menu.cursor(slot);
+            self.menu.second_cursor(slot);
+            self.menu.phase(panel::PHASE_SECOND_ITEM);
+            settle();
+        }
+    }
+
+    impl Drop for List {
+        fn drop(&mut self) {
+            self.menu.phase(0);
+            follow_the_choice();
+            PLAYED_IN_TESTS.store(0, Ordering::Relaxed);
+        }
+    }
+
+    /// Both ends of the choice fall in the step that made them: the next key
+    /// finds the rows as they stay.
+    #[test]
+    fn the_first_item_stays_under_its_slot_while_a_second_is_looked_for() {
+        let mut list = List::new();
+        list.combine(2);
+        assert_eq!(list.shown(), [1, 2, 3, 4, 5, 6]);
+
+        for shown in [[5, 6, 3, 4, 7, 8], [7, 8, 3, 4, 9, 10], [9, 10, 3, 4, 11, 12], [1, 2, 3, 4, 5, 6]] {
+            scroll_or_wrap();
+            assert_eq!(list.shown(), shown);
+        }
+
+        // A change of mind, three rows further down: the commands of the first
+        // item are up again, over the slot they were opened on.
+        (0..3).for_each(|_| scroll_or_wrap());
+        list.menu.phase(6);
+        settle();
+        assert_eq!(list.shown(), [1, 2, 3, 4, 5, 6]);
+        assert_eq!(Selection::Played.slot(), Some(2));
+    }
+
+    /// Combined with something on another page: the selection goes there with
+    /// the game, and stays on it when the rows are one after another again.
+    #[test]
+    fn the_selection_stays_on_what_was_combined() {
+        let mut list = List::new();
+        list.combine(2);
+        (0..3).for_each(|_| scroll_or_wrap());
+        assert_eq!(list.shown(), [9, 10, 3, 4, 11, 12]);
+
+        list.menu.cursor(1);
+        list.menu.phase(panel::PHASE_BROWSING);
+        settle();
+
+        assert_eq!(list.shown(), [7, 8, 9, 10, 11, 12]);
+        assert_eq!(Selection::Played.slot(), Some(3), "item 10");
+    }
+
+    /// The personal item is not in any of the rows, and none is held for it.
+    #[test]
+    fn a_first_item_outside_the_bag_holds_no_row() {
+        let mut list = List::new();
+        list.menu.personal(true);
+        list.combine(2);
+
+        scroll_or_wrap();
+        assert_eq!(list.shown(), [3, 4, 5, 6, 7, 8]);
+    }
+
+    /// The list closing in the middle of the choice, with no step after it.
+    /// The row is let go of, and nothing is written to the menu.
+    #[test]
+    fn a_list_that_closes_lets_go_of_the_row() {
+        let mut list = List::new();
+        list.combine(2);
+        (0..3).for_each(|_| scroll_or_wrap());
+        assert!(row_is_held());
+
+        list.menu.phase(0);
+        list.menu.cursor(1);
+        follow_the_choice();
+        assert!(!row_is_held());
+        assert_eq!(Selection::Played.slot(), Some(1));
+    }
 }

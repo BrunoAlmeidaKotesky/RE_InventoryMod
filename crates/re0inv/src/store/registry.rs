@@ -453,9 +453,11 @@ pub fn pin_row(offset: usize, visible_row: usize) -> bool {
 }
 
 /// Releases the held row of the bag at `offset`, keeping visible slot `keep`
-/// showing what it shows now where possible.
-pub fn unpin(offset: usize, keep: Option<usize>) -> bool {
-    with_offset(offset, |window| window.unpin(keep))
+/// showing what it shows now where possible. Answers the slot that is in now.
+pub fn unpin(offset: usize, keep: Option<usize>) -> Option<usize> {
+    let mut now = None;
+    with_offset(offset, |window| now = window.unpin(keep));
+    now
 }
 
 /// The item showing in visible slot `slot` of the bag at `offset`.
