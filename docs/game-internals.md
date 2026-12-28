@@ -1677,9 +1677,35 @@ whoever is standing on the lift. If that one has no room, nobody gets it and it
 stays there to be taken.
 
 These were gone through on 2026-12-28 with twelve full slots on both sides, a
-weapon of the second page in hand and the box in use, all but the reunion in the
-basement, which waits for that boss. Every slot, hand and personal item was the
-same afterwards, other than the hand the basement empties.
+weapon of the second page in hand and the box in use, the reunion in the
+basement included: it starts by itself once the enemy of kind 58 there is dead
+(an entry of kind 39 of the script, `0x00567260`). Every slot, hand and personal
+item was the same afterwards, other than the hand the basement empties.
+
+### How the partner comes into the story
+
+He is made in room 8, by the scene where she first sees him (`tr08`, `0x83E`):
+`SetEnemyFlag f0.29 1` makes the character of entry 46, `PlayerEquip` leaves his
+hand empty, and from there on he is the partner of someone who is elsewhere. The
+scene in room 15 brings him over with `SubMove` (`0x0056AE20`), hands thirty
+rounds for the handgun to whoever is played, and puts his handgun back in his
+hand (`0x0057F5A0`).
+
+That order matters. Without room 8 the game stops in room 15 with its own "No
+SubPlayer". The script there has a line that would make him on the spot when
+there is no partner, but it never runs: it compares the answer with -1, and
+`CmpRegImm` (`0x00576960`) reads the number as unsigned, so nothing equals it.
+
+### Characters in the same table
+
+Whoever stands in a room has an entry in the table of what lies in rooms: the
+kind at `+0xC` (2 Rebecca, 5 Billy, above that enemies and scenery), the weapon
+or variant at `+0x10` (`0xFF`: by what is in hand, asked of the bag), the enemy
+flag at `+0x14`, and `+0x41` set once it is dead, which is why it is not there
+the next time (`0x00411BA3`). An entry follows its character from room to room,
+and `+8` keeps the room it was made in. `SetEnemyFlag` makes the characters of
+its flag at once, or takes them away, but only when the flag changes
+(`0x0059C730`, then `0x004109F0` and `0x00410BB0`).
 
 ## Walks of the six that needed a hook (audit of 2026-12-15)
 
