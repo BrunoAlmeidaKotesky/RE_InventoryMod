@@ -186,7 +186,7 @@ pub fn run(ini: PathBuf, debug_keys: bool) {
             scroll_or_wrap();
         }
         if clicks.left {
-            toggle_box();
+            show_box();
         }
 
         // Which save room the player is in, or was last in, is what a save
@@ -448,7 +448,7 @@ fn game_has_focus() -> bool {
 
 fn dispatch_command(key: i32, ini: &Path, debug_keys: bool) {
     match key {
-        VK_HOME => toggle_box(),
+        VK_HOME => show_box(),
         VK_PAGE_UP => scroll_focused(-SCROLL_STEP),
         VK_PAGE_DOWN => scroll_focused(SCROLL_STEP),
 
@@ -537,14 +537,25 @@ pub fn scroll_or_wrap() {
     }
 }
 
-/// Shows the item box in place of the partner's bag.
+/// Shows the item box in place of the partner's bag, over the item list.
 ///
 /// Opening only. An open box stays until the menu closes, so an accidental
 /// stick click cannot make it vanish mid-use.
 ///
+/// And only while the list is up. What is open answers for the partner's bag
+/// until the screen closes, and out in the world there is no screen to close:
+/// the left stick clicked on the way out of a room with a typewriter left the
+/// box answering for the partner wherever the two went, and on show in the
+/// next inventory, however far from any typewriter.
+///
 /// The panel is asked to redraw: the icons are built when the inventory opens,
 /// so swapping what the panel is showing is exactly the case that needs one.
-fn toggle_box() {
+fn show_box() {
+    if !panel::shows_the_bags() {
+        log_debug!("The item box only opens over the inventory.");
+        return;
+    }
+
     crate::feature::item_box::open_from_key();
     panel::request_redraw();
 }
@@ -676,6 +687,42 @@ mod tests {
     /// Each bag opens on its weapon, so the two can be pages apart. The one
     /// being gone through starts over when it is through, whatever the other
     /// still has to show.
+    /// Out in the world the box would go on answering for the partner, with
+    /// no screen to put it away.
+    #[cfg(feature = "itembox")]
+    #[test]
+    fn the_box_opens_over_the_list_and_nowhere_else() {
+        use crate::feature::item_box;
+
+        const TAKING: i32 = 2;
+        const GONE: i32 = 7;
+        const BACK_TO_THE_WORLD: i32 = 3;
+
+        let mut list = List::new();
+        item_box::enable(12);
+        item_box::allow_anywhere(true);
+
+        for (screen, closing, phase) in [
+            (0, 0, 0),
+            (GONE, BACK_TO_THE_WORLD, panel::PHASE_BROWSING),
+            (TAKING, 0, panel::PHASE_BROWSING),
+        ] {
+            list.menu.screen(screen, closing);
+            list.menu.phase(phase);
+            show_box();
+            assert!(!item_box::is_open(), "screen {screen}, closing {closing}, phase {phase}");
+        }
+
+        list.menu.screen(0, 0);
+        list.menu.phase(panel::PHASE_BROWSING);
+        show_box();
+        assert!(item_box::is_open());
+
+        item_box::abandon();
+        item_box::allow_anywhere(false);
+        item_box::switch_off();
+    }
+
     #[test]
     fn the_list_starts_over_from_its_own_end() {
         let list = List::new();

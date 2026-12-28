@@ -306,7 +306,18 @@ pub fn first_item_is_in_the_bag() -> bool {
 
 /// What cannot be read counts as the common case, where a row is held for it.
 fn names_a_slot(personal: Option<u8>, mode: Option<i32>) -> bool {
-    personal != Some(1) && !matches!(mode, Some(MODE_TAKING_FIRST..=MODE_TAKING_LAST))
+    personal != Some(1) && !is_for_taking(mode)
+}
+
+/// Whether the screen was opened to take something, by its mode.
+fn is_for_taking(mode: Option<i32>) -> bool {
+    matches!(mode, Some(MODE_TAKING_FIRST..=MODE_TAKING_LAST))
+}
+
+/// Whether the item list is up to go through the bags. "Use" on "Take the
+/// Green Herb?" opens the same list for that one thing, and does not count.
+pub fn shows_the_bags() -> bool {
+    is_open() && !is_for_taking(mode_of_screen())
 }
 
 /// Where the selection is, as the game sees it.
@@ -1331,8 +1342,10 @@ pub(crate) mod tests {
             assert!(!names_a_slot(Some(1), mode), "the personal item, {mode:?}");
         }
         // Something being taken.
-        assert!(!names_a_slot(Some(0), Some(1)));
-        assert!(!names_a_slot(Some(0), Some(2)));
+        for mode in [1, 2] {
+            assert!(is_for_taking(Some(mode)));
+            assert!(!names_a_slot(Some(0), Some(mode)));
+        }
 
         let _turn = crate::store::registry::tests::serial();
         let mut menu = FakeMenu::new();
