@@ -41,11 +41,42 @@
 //! # Held still
 //!
 //! The scripts have a way of their own to stop the player, which the six tests
-//! know nothing about: two bits at `[0xDCBE9C]+0x50`. `anim_stop` and
-//! `CharPause` set the first (`0x0057A34D`, `0x0056C7E2`); `PlayerPause`,
-//! `EventPhaseIn` and `Demo_Start` set the second (`0x0056C64D`,
-//! `0x0056CC82`, `0x00571C9A`). A script that takes an item from the player
-//! and then plays the scene of its use holds the player for all of it.
+//! know nothing about: the word of flags at `[0xDCBE9C]+0x50`. The game looks
+//! at five bits of it before the button that opens the inventory is even read
+//! (`0x00608F35` to `0x00608FBE`), and so does this:
+//!
+//! | Bit | Set by |
+//! |---|---|
+//! | 0 | `anim_stop` and `CharPause` (`0x0057A34D`, `0x0056C7E2`) |
+//! | 1 | `PlayerPause`, `EventPhaseIn` and `Demo_Start` (`0x0056C64D`, `0x0056CC82`, `0x00571C9A`) |
+//! | 8, 9 | the room manager, for as long as two timers of its own run (`0x00608C41`, `0x00608D0C`) |
+//! | 13 | `ControlPause` (`0x00574A32`) |
+//!
+//! A script that takes an item from the player and then plays the scene of its
+//! use holds the player for all of it.
+//!
+//! # Fit to be saved
+//!
+//! All of the above says that one more screen may go on top of the game. A
+//! save asks for more than that: what it writes must be a game that can be
+//! gone on with. The game never saves outside of a typewriter, so it is the
+//! typewriter that asks, together with the inventory button, which decides
+//! whether the player has the hands free:
+//!
+//! | Asked | By the game in | What a save would do otherwise |
+//! |---|---|---|
+//! | both numbers at `[0xDCBEBC]+0x2C` are -1, that is, no countdown is running | the typewriter (`0x0057AA7B`, `0x0057AABC`) | the countdown is not in the save, and the scene that waits for its end never comes |
+//! | the player is not hurt, falling, climbing or dying: `[[character+0x67B8]+8]` is 0, and `+0xC` is not 7 to 13 | the inventory button (`0x004EC372`) | the player comes back halfway through it |
+//! | this is the story: `[0xDCBE9C]+0x5C` is 0 | nowhere, there is no typewriter in the others | a save of a game that has none |
+//!
+//! One is asked here only: that neither the player nor the partner is out of
+//! life. For the second or two before the game says so they can still be
+//! saved, and what comes back is a player with no life who does not die,
+//! standing in the middle of what killed them.
+//!
+//! The typewriter also refuses while there is an enemy in the room
+//! (`0x004ECAB0`). That one is left out on purpose: saving there is what
+//! saving anywhere is for, and nothing of the save is lost by it.
 //!
 //! Everything here is a guarded read of the game's memory. The answer is only
 //! worth something on the game's own thread, where nothing changes between
@@ -78,15 +109,36 @@ const DEPTH_LIMIT: i32 = 3;
 const ROOM_RECORD: usize = 0x20;
 const ROOM_NUMBER: usize = 0xC;
 
-/// The word in the game's data where a script says who may not move.
-#[cfg(any(feature = "expanded", feature = "itembox"))]
+/// The word in the game's data that says who may not move.
 const HELD: usize = 0x50;
-/// Everybody, and the player.
-#[cfg(any(feature = "expanded", feature = "itembox"))]
-const HELD_BITS: i32 = 0b11;
+/// The bits of it the game looks at before it lets the inventory open.
+const HELD_BITS: i32 = 0x2303;
+/// What is being played, in the same data, and what it is in the story.
+pub const KIND_OF_GAME: usize = 0x5C;
+pub const THE_STORY: i32 = 0;
+
+/// Which of the five objects of the prompt is the scripts' own.
+const SCRIPTS: usize = 3;
+/// The two countdowns a script can start, in that object.
+const COUNTDOWNS: [usize; 2] = [0x2C, 0x30];
+/// What each of them holds while nothing is being counted.
+const NOT_COUNTING: f32 = -1.0;
+
+/// The character being played and the one along with them, if any.
+const PLAYED: usize = 0x2C;
+const PARTNER: usize = 0x3C;
+/// The life a character has left (`0x00522DF0`).
+const LIFE: usize = 0x1030;
+/// What a character is doing (`0x00533930`): a kind, and a step of it.
+const DOING: usize = 0x67B8;
+const DOING_KIND: usize = 0x08;
+const DOING_STEP: usize = 0x0C;
+/// The steps the inventory does not open on, of the kind it opens on.
+const HANDS_FULL: std::ops::Range<u32> = 7..14;
 
 static ROOM_MANAGER: AtomicUsize = AtomicUsize::new(0);
 static GAME_DATA: AtomicUsize = AtomicUsize::new(0);
+static CHARACTERS: AtomicUsize = AtomicUsize::new(0);
 static PROMPT_GUARDS: [AtomicUsize; 5] = [
     AtomicUsize::new(0),
     AtomicUsize::new(0),
@@ -99,6 +151,7 @@ static PROMPT_GUARDS: [AtomicUsize; 5] = [
 pub fn set_addresses(addresses: &Addresses) {
     ROOM_MANAGER.store(addresses.room_manager, Ordering::Relaxed);
     GAME_DATA.store(addresses.game_data_holder, Ordering::Relaxed);
+    CHARACTERS.store(addresses.character_holder, Ordering::Relaxed);
     for (slot, address) in PROMPT_GUARDS.iter().zip(addresses.prompt_guards) {
         slot.store(address, Ordering::Relaxed);
     }
@@ -119,11 +172,88 @@ pub fn current_room() -> Option<i32> {
 }
 
 /// Whether a script is holding the player still. Not knowing counts as yes.
-#[cfg(any(feature = "expanded", feature = "itembox"))]
 pub fn is_held_still() -> bool {
     pointer_at(GAME_DATA.load(Ordering::Relaxed))
         .and_then(|data| memory::read_i32(data + HELD))
         .is_none_or(|word| word & HELD_BITS != 0)
+}
+
+/// Whether a save made now is one the player can go on from, and if not, why,
+/// in words for the log. Not knowing is a reason too.
+///
+/// To be asked together with `at_rest`, not instead of it.
+pub fn fit_to_be_saved() -> Result<(), &'static str> {
+    if is_held_still() {
+        return Err("a script is holding the player still");
+    }
+
+    let moment = Moment::read(
+        GAME_DATA.load(Ordering::Relaxed),
+        PROMPT_GUARDS[SCRIPTS].load(Ordering::Relaxed),
+        CHARACTERS.load(Ordering::Relaxed),
+    )
+    .ok_or("the game's own state could not be read")?;
+
+    moment.spoils_a_save().map_or(Ok(()), Err)
+}
+
+/// The things that would make a save one not to go on from, as read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Moment {
+    kind_of_game: i32,
+    countdowns: [f32; 2],
+    life: i32,
+    /// `None` with no partner along.
+    life_of_partner: Option<i32>,
+    /// What the player is doing, a kind and a step.
+    doing: (i32, u32),
+}
+
+impl Moment {
+    /// Reads it from what the three globals point at.
+    fn read(game_data: usize, scripts: usize, characters: usize) -> Option<Moment> {
+        let scripts = pointer_at(scripts)?;
+        let countdown = |at: usize| Some(f32::from_bits(memory::read_i32(scripts + at)? as u32));
+
+        let characters = pointer_at(characters)?;
+        let played = pointer_at(characters + PLAYED)?;
+        let doing = pointer_at(played + DOING)?;
+        let life_of_partner = match pointer_at(characters + PARTNER) {
+            Some(partner) => Some(memory::read_i32(partner + LIFE)?),
+            None => None,
+        };
+
+        Some(Moment {
+            kind_of_game: memory::read_i32(pointer_at(game_data)? + KIND_OF_GAME)?,
+            countdowns: [countdown(COUNTDOWNS[0])?, countdown(COUNTDOWNS[1])?],
+            life: memory::read_i32(played + LIFE)?,
+            life_of_partner,
+            doing: (
+                memory::read_i32(doing + DOING_KIND)?,
+                memory::read_i32(doing + DOING_STEP)? as u32,
+            ),
+        })
+    }
+
+    /// The first of them that would, if any.
+    fn spoils_a_save(&self) -> Option<&'static str> {
+        if self.kind_of_game != THE_STORY {
+            return Some("this is not the story, and nothing else has saves");
+        }
+        if self.countdowns.iter().any(|left| *left != NOT_COUNTING) {
+            return Some("a countdown is running, and it would be missing from the save");
+        }
+        if self.life <= 0 || self.life_of_partner.is_some_and(|life| life <= 0) {
+            return Some("somebody is dying");
+        }
+
+        let (kind, step) = self.doing;
+        if kind != 0 || HANDS_FULL.contains(&step) {
+            return Some("the player is in the middle of something");
+        }
+
+        None
+    }
 }
 
 /// Reads what the game's own tests read, and answers with the room manager
@@ -346,9 +476,8 @@ mod tests {
         assert_eq!(Guards { flags_c: Some(!(1 << 10)), ..idle() }.busy(), None);
     }
 
-    #[cfg(any(feature = "expanded", feature = "itembox"))]
     #[test]
-    fn a_script_holds_the_player_with_either_of_two_bits() {
+    fn the_player_is_held_by_the_bits_the_inventory_button_asks_about() {
         let mut data = [0i32; HELD / 4 + 1];
         let mut ask = |word: i32| {
             data[HELD / 4] = word;
@@ -358,10 +487,119 @@ mod tests {
         };
 
         assert!(!ask(0));
-        assert!(ask(1) && ask(2) && ask(3));
-        assert!(!ask(!HELD_BITS));
+        for bit in 0..32 {
+            assert_eq!(ask(1 << bit), [0, 1, 8, 9, 13].contains(&bit), "bit {bit}");
+        }
 
+        // No game to ask about: held, and with it nothing to save.
         GAME_DATA.store(0, Ordering::Relaxed);
         assert!(is_held_still());
+        assert!(fit_to_be_saved().is_err());
+    }
+
+    /// Walking around with a partner along.
+    fn walking() -> Moment {
+        Moment {
+            kind_of_game: 0,
+            countdowns: [-1.0, -1.0],
+            life: 100,
+            life_of_partner: Some(100),
+            doing: (0, 1),
+        }
+    }
+
+    #[test]
+    fn a_player_walking_around_can_be_saved() {
+        assert_eq!(walking().spoils_a_save(), None);
+        assert_eq!(Moment { life_of_partner: None, ..walking() }.spoils_a_save(), None);
+        assert_eq!(Moment { life: 1, life_of_partner: Some(1), ..walking() }.spoils_a_save(), None);
+    }
+
+    /// The typewriter says no to both, and at zero too: that is the moment the
+    /// scene that waits for it is about to start.
+    #[test]
+    fn nothing_is_saved_while_a_countdown_runs() {
+        for left in [9000.0, 0.5, 0.0, -0.5] {
+            for countdowns in [[left, -1.0], [-1.0, left]] {
+                assert!(Moment { countdowns, ..walking() }.spoils_a_save().is_some(), "{countdowns:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn nobody_is_saved_on_the_way_to_dying() {
+        for life in [0, -1, -40] {
+            assert!(Moment { life, ..walking() }.spoils_a_save().is_some());
+            assert!(Moment { life_of_partner: Some(life), ..walking() }.spoils_a_save().is_some());
+        }
+    }
+
+    /// `cmp eax, 7; jb` and `cmp eax, 0xE; jb`, both unsigned.
+    #[test]
+    fn the_hands_are_free_when_the_inventory_would_open() {
+        let ask = |kind, step| Moment { doing: (kind, step), ..walking() }.spoils_a_save().is_none();
+
+        for step in 0..40 {
+            assert_eq!(ask(0, step), !(7..=13).contains(&step), "step {step}");
+        }
+        assert!(ask(0, u32::MAX));
+        assert!(!ask(1, 1) && !ask(2, 1) && !ask(-1, 1));
+    }
+
+    #[test]
+    fn only_the_story_has_saves() {
+        for kind_of_game in [1, 2] {
+            assert!(Moment { kind_of_game, ..walking() }.spoils_a_save().is_some());
+        }
+    }
+
+    /// Every field from where the game keeps it, and no answer at all when
+    /// one of them cannot be read.
+    #[test]
+    fn the_moment_is_read_from_where_the_game_keeps_it() {
+        let address = |of: &[u8]| (of.as_ptr() as u32).to_le_bytes();
+        let put = |into: &mut Vec<u8>, at: usize, bytes: [u8; 4]| into[at..at + 4].copy_from_slice(&bytes);
+
+        let mut game = vec![0u8; 0x60];
+        put(&mut game, 0x5C, 2i32.to_le_bytes());
+        let mut scripts = vec![0u8; 0x34];
+        put(&mut scripts, 0x2C, 12.5f32.to_le_bytes());
+        put(&mut scripts, 0x30, (-1.0f32).to_le_bytes());
+
+        let mut doing = vec![0u8; 0x10];
+        put(&mut doing, 0x08, 3i32.to_le_bytes());
+        put(&mut doing, 0x0C, 11i32.to_le_bytes());
+        let mut played = vec![0u8; 0x67BC];
+        put(&mut played, 0x1030, 77i32.to_le_bytes());
+        put(&mut played, 0x67B8, address(&doing));
+        let mut partner = vec![0u8; 0x1034];
+        put(&mut partner, 0x1030, 55i32.to_le_bytes());
+        let mut characters = vec![0u8; 0x40];
+        put(&mut characters, 0x2C, address(&played));
+        put(&mut characters, 0x3C, address(&partner));
+
+        let holders = [address(&game), address(&scripts), address(&characters)];
+        let holder = |index: usize| holders[index].as_ptr() as usize;
+        let read = || Moment::read(holder(0), holder(1), holder(2));
+
+        let expected = Moment {
+            kind_of_game: 2,
+            countdowns: [12.5, -1.0],
+            life: 77,
+            life_of_partner: Some(55),
+            doing: (3, 11),
+        };
+        assert_eq!(read(), Some(expected));
+        assert_eq!(Moment::read(0, holder(1), holder(2)), None);
+        assert_eq!(Moment::read(holder(0), 0, holder(2)), None);
+        assert_eq!(Moment::read(holder(0), holder(1), 0), None);
+
+        // Alone.
+        put(&mut characters, 0x3C, [0; 4]);
+        assert_eq!(read(), Some(Moment { life_of_partner: None, ..expected }));
+
+        // Between rooms there is nobody to ask about.
+        put(&mut characters, 0x2C, [0; 4]);
+        assert_eq!(read(), None);
     }
 }

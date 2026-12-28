@@ -65,7 +65,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::debug::memory;
 use crate::game::addresses::Addresses;
 use crate::game::inventory::Item;
-use crate::game::play::{self, pointer_at};
+use crate::game::play::{self, KIND_OF_GAME, THE_STORY, pointer_at};
 
 /// Where the entries start in the object that holds the table.
 const OBJECTS: usize = 0x28;
@@ -85,9 +85,6 @@ const FLAG_BYTES: usize = 0x11C;
 const FIRST_EVENT_FLAG: usize = 0x312;
 /// The flags each dumbwaiter keeps its item's id from.
 const DUMBWAITERS: [usize; 2] = [288, 432];
-
-const KIND_OF_GAME: usize = 0x5C;
-const THE_STORY: i32 = 0;
 
 const TRAIN: std::ops::RangeInclusive<i32> = 0..=0x11;
 

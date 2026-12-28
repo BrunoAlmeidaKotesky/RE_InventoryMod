@@ -30,6 +30,14 @@
 //! `game::play::at_rest` answers. A typewriter's question is exactly such a
 //! message.
 //!
+//! That is only half of what the typewriter does. Once touched it still says
+//! no while a countdown is running, and it cannot be touched at all by a
+//! player who is held by a script, hurt, climbing or dying. A key can be
+//! pressed in all of those, so `game::play::fit_to_be_saved` asks about them.
+//! Without it the train's brakes came back without their three and a half
+//! minutes, and a save made in the second between the last bite and the
+//! "You died" came back as a player with no life left.
+//!
 //! # The byte
 //!
 //! `[0xDCC018]+0x28` is written into the slot at `+4` and is what the save
@@ -277,7 +285,11 @@ fn run() {
             return;
         }
 
-        let manager = match play::at_rest() {
+        let allowed = play::at_rest().and_then(|manager| {
+            play::fit_to_be_saved()?;
+            Ok(manager)
+        });
+        let manager = match allowed {
             Ok(manager) => manager,
             Err(why) => {
                 // Left wanted: the next accessor call looks again, until the
