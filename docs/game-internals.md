@@ -441,6 +441,12 @@ apart, by the number at `+0xC38`.
 The mod's thread used to look at the keyboard and the pad on its own, every
 forty milliseconds: of 24 taps of one frame, 14 fell between two looks.
 
+Down on the last row there is goes back to the first. The two bags scroll
+together, and each is opened on its weapon, so they can be pages apart; what
+counts is the end of the one being gone through. Through v1.5.1 both had to be at
+theirs, and with one on its last page and the other on its first the next three
+presses moved nothing that could be seen.
+
 ---
 
 ## The menu object

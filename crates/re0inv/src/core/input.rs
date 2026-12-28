@@ -391,6 +391,20 @@ fn scroll_by(target: Target, rows: i32) -> bool {
     }
 }
 
+/// Whether what the selection is over has no more rows to show.
+///
+/// The bags scroll together and can be pages apart, each opening on its
+/// weapon. The list is over when the one being gone through is. Waiting for
+/// the other to be over too left the player with up to three presses of down
+/// that did nothing.
+fn at_the_end(target: Target) -> bool {
+    match target {
+        Target::Bags => crate::hook::accessor::played_offset().is_some_and(registry::at_the_end),
+        // These go by themselves, and a scroll that moves nothing says so.
+        Target::Box | Target::Partner(_) => false,
+    }
+}
+
 /// Back to the first slot, for carrying on past the end.
 fn rewind(target: Target) -> bool {
     match target {
@@ -512,7 +526,7 @@ fn scroll_focused(rows: i32) {
 pub fn scroll_or_wrap() {
     let Some(target) = scroll_target() else { return };
 
-    if scroll_by(target, SCROLL_STEP) {
+    if !at_the_end(target) && scroll_by(target, SCROLL_STEP) {
         after_scroll();
         return;
     }
@@ -657,5 +671,24 @@ mod tests {
         follow_the_choice();
         assert!(!row_is_held());
         assert_eq!(Selection::Played.slot(), Some(1));
+    }
+
+    /// Each bag opens on its weapon, so the two can be pages apart. The one
+    /// being gone through starts over when it is through, whatever the other
+    /// still has to show.
+    #[test]
+    fn the_list_starts_over_from_its_own_end() {
+        let list = List::new();
+        registry::scroll_offset(FIRST, 3);
+        assert_eq!(list.shown(), [7, 8, 9, 10, 11, 12]);
+
+        scroll_or_wrap();
+        assert_eq!(list.shown(), [1, 2, 3, 4, 5, 6]);
+
+        // The other way round the partner's waits at its end.
+        registry::scroll_offset(SECOND, 3);
+        scroll_or_wrap();
+        assert_eq!(list.shown(), [3, 4, 5, 6, 7, 8]);
+        assert_eq!(registry::item_in_view(SECOND, 0).map(|item| item.id), Some(7));
     }
 }

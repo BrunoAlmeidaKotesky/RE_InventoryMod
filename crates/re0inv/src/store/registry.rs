@@ -416,6 +416,19 @@ pub fn scroll_all(rows: i32) -> usize {
     moved
 }
 
+/// Whether the bag at `offset` is showing the last slots it has.
+pub fn at_the_end(offset: usize) -> bool {
+    let Ok(registry) = REGISTRY.lock() else {
+        return false;
+    };
+
+    registry
+        .entries
+        .iter()
+        .find(|entry| entry.offset == offset)
+        .is_some_and(|entry| entry.window.position() >= entry.window.max_position())
+}
+
 // --- Holding a row still for the inventory's two-item actions ---
 
 /// Runs `action` on every store at bag offset `offset`, through the usual
@@ -1163,6 +1176,34 @@ pub(crate) mod tests {
         assert_eq!(item_in_view(FIRST, 0), Some(item(9)));
         assert_eq!(item_in_view(FIRST, BAG_SIZE), None);
         assert_eq!(item_in_view(SECOND, 0), None);
+    }
+
+    /// The two scroll together from wherever each was left, so one is through
+    /// before the other, and each answers for itself.
+    #[test]
+    fn each_bag_says_when_it_has_no_more_to_show() {
+        let _turn = serial();
+        let owner = fresh_owner();
+        game_writes(owner, FIRST, &[1, 2, 3, 4, 5, 6]);
+        game_writes(owner, SECOND, &[1, 2, 3, 4, 5, 6]);
+        with_view(view_of(owner, FIRST), |window| window.set_position(4));
+        view_of(owner, SECOND);
+        assert!(!at_the_end(FIRST));
+
+        assert_eq!(scroll_all(1), 2);
+        assert!(at_the_end(FIRST));
+        assert!(!at_the_end(SECOND));
+
+        // Only the second has anywhere to go now.
+        assert_eq!(scroll_all(1), 1);
+        assert!(at_the_end(FIRST));
+        assert!(!at_the_end(SECOND));
+
+        rewind_all();
+        assert!(!at_the_end(FIRST));
+
+        forget_all();
+        assert!(!at_the_end(FIRST), "a bag nobody has asked for");
     }
 
     /// What the store behind a bag holds, asked the way an accessor asks.
