@@ -52,6 +52,10 @@ pub struct Addresses {
     pub menu_confirm_save: usize,
     /// The instruction after it.
     pub menu_confirm_continue: usize,
+    /// `cmp eax, 1` near the end of a step down, once for each selection the
+    /// screen keeps: the list's, the second item's of a Combine, and the one
+    /// in the partner's half. `eax` is how many slots the item there takes.
+    pub menu_step_down: [usize; 3],
     /// `int __thiscall(Bag*, int id)` - slot holding an item, or -1.
     ///
     /// Every question the game asks about what the player is carrying comes
@@ -322,6 +326,7 @@ const JAN_2025: Addresses = Addresses {
     exchange_count_empty_callers: [0x005E_41FC, 0x005E_4209],
     menu_confirm_save: 0x005E_382B,
     menu_confirm_continue: 0x005E_3831,
+    menu_step_down: [0x005E_213C, 0x005E_4D2F, 0x005E_3D2D],
     bag_find_item: 0x004D_B130,
     bag_find_item_continue: 0x004D_B135,
     bag_can_stack: 0x004D_BC70,

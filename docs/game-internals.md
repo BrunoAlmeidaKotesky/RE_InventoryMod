@@ -1057,7 +1057,7 @@ the printable strings on it. It is how the assertion above was found.
 | 0 | `0x005E1EA4` | closed; opening plays the sounds and bumps the phase |
 | 1 | `0x005E1ECF` | opening |
 | 2 | `0x005E1F01` | **browsing the played half**: `0x005E1FE5`-`0x005E2313` steps `+0x2B4` |
-| 3 | `0x005E296A` | the header tabs; `+0x2B0` is the tab cursor, 1 to 5 |
+| 3 | `0x005E296A` | the header tabs; `+0x2B0` is the tab cursor: 0 Partner, 1 Map, 2 Files, 3 Options, 4 Exit |
 | 4 | `0x005E2F31` | a move between the parts of the screen |
 | 5, 6 | `0x005E2F6C`, `0x005E2FA5` | the action submenu opening, then shown: Use, Equip, Combine, Examine, Leave, Exchange (table `0x5E57D8`) |
 | 7 | `0x005E3B74` | exchange, partner side; `+0x2BC` moves, `+0x2B4` is frozen |
@@ -1251,6 +1251,44 @@ the up-move pulls onto a head at `0x005E4C99` and sets `+0x2C5`; the
 right-move wraps at `0x005E4E1F`. The shared tail at `0x005E510E` only
 updates widgets: nothing normalises a selection left on a tail, in either
 phase.
+
+### Stepping out of the six
+
+The down-move of each selection ends the same way, and all three can take the
+selection past slot five:
+
+| Selection | Slot | Belongs right | The `cmp eax, 1` | The `inc` |
+|---|---|---|---|---|
+| the list, phase 2 | `+0x2B4` | `+0x2C4` | `0x005E213C` | `0x005E2141` |
+| second item, phase 0xB | `+0x2B8` | `+0x2C5` | `0x005E4D2F` | `0x005E4D34` |
+| other half, phase 7 | `+0x2BC` | `+0x2C6` | `0x005E3D2D` | `0x005E3D32` |
+
+It adds two, and if the byte says the selection belongs in the right column
+and what is there takes one slot (`0x004DC820`, which answers 1 for the filler
+too), it steps right with `inc` and clears the byte. That is one too many when
+the selection is in the right column already: 3, 5, 6. The next read of the
+item under it, `0x004DD640`, asserts on the bound at `0x004DD659` and the game
+closes (`re0hd.exe.26492.dmp` and `.21044.dmp`: `esi = 6`, called from
+`0x005E523A`).
+
+The byte is set by the up-move onto a head (`0x005E206C`), cleared by the
+left-move (`0x005E2243`), and *not* cleared by the right-move off a single item
+(`0x005E22E9`). In phase 0xB and phase 7 the right-move does clear it
+(`0x005E4E5D`, `0x005E3E79`), but choosing Combine copies the first selection's
+byte into the second's (`0x005E3831`).
+
+Walking every state of the list's selection by these rules, over every layout
+of six slots, the game alone never leaves the six: nothing moves up onto the
+bottom row, so the byte is never set there. With the window it does, two ways:
+
+- the mod pulls the selection off a tail on the bottom row, which sets the
+  byte: right, down until a two-slot weapon scrolls in under the selection,
+  up, right, down. Reproduced in 1.5.1 with those keys alone;
+- a scroll puts a single item under a selection the game itself had pulled.
+
+`FF 87` (`inc [edi+..]`) made `09 87` (`or [edi+..], eax`, with `eax` 1 from
+the comparison) at the three keeps the move the same from the left column and
+harmless from the right one. By the same walk no state leaves the six then.
 
 ## What an item turns into
 

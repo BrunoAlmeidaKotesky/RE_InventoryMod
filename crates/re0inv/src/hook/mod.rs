@@ -6,6 +6,7 @@
 pub mod accessor;
 pub mod bag;
 pub mod confirm;
+pub mod cursor;
 pub mod detour;
 pub mod frame;
 pub mod label;
@@ -277,6 +278,9 @@ pub unsafe fn install_all(addresses: &Addresses) -> Hooks {
         &confirm::SAVE_SLOT,
         confirm::confirm_stub as unsafe extern "C" fn() as usize,
     );
+
+    // Moving down: from the right column the game could step out of the six.
+    cursor::stay_among_the_six(&mut hooks.patches, &addresses.menu_step_down);
 
     log_info!("{} hook(s) installed.", hooks.len());
     hooks
