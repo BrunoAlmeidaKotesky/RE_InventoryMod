@@ -7,6 +7,7 @@
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File tools\install.ps1
 #   powershell -ExecutionPolicy Bypass -File tools\install.ps1 -Probe -DumpText
+#   powershell -ExecutionPolicy Bypass -File tools\install.ps1 -Package dist\RE0-ItemBox
 
 param(
     [string]$GameDir = 'D:\SteamLibrary\steamapps\common\Resident Evil 0',
@@ -29,7 +30,12 @@ param(
     # Save anywhere is on unless this is given. -SaveAnywhere is still
     # accepted, and changes nothing, so older command lines keep working.
     [switch]$NoSaveAnywhere,
-    [switch]$SaveAnywhere
+    [switch]$SaveAnywhere,
+
+    # Installs a package made by release.ps1 the way a player gets it: its own
+    # DLL and its own ini, of which only -LogLevel and -Probe are changed. The
+    # feature switches above are ignored; the package has its own.
+    [string]$Package
 )
 
 $ErrorActionPreference = 'Stop'
@@ -38,6 +44,15 @@ $repo = Split-Path -Parent $PSScriptRoot
 if (-not (Test-Path $GameDir)) { throw "Game directory not found: $GameDir" }
 
 $dll = Join-Path $repo 'target\i686-pc-windows-gnu\release\re0inv.dll'
+$iniSource = Join-Path $repo 're0inv.ini'
+if ($Package) {
+    $dll = Join-Path $Package 'scripts\re0inv.asi'
+    $iniSource = Join-Path $Package 're0inv.ini'
+    if (-not (Test-Path $iniSource)) { throw "Not a package: $Package" }
+    # The mod writes the typewriter's texts itself on the first launch, and
+    # that is part of what a package has to get right.
+    $ItemBox = $false
+}
 if (-not (Test-Path $dll)) { throw "Build the mod first: tools\build.ps1" }
 
 $cargo = Join-Path $env:USERPROFILE '.cargo\bin\cargo.exe'
@@ -55,6 +70,17 @@ $manifest = [ordered]@{
     GameDir = $GameDir
     Created = @()
     Renamed = @()
+}
+
+# Installing over an earlier install: what that one put there is still ours to
+# take away. Without this the second install forgot the first one's files.
+$manifestPath = Join-Path $backupRoot 'manifest.json'
+if (Test-Path $manifestPath) {
+    $earlier = Get-Content $manifestPath -Raw | ConvertFrom-Json
+    if ($earlier.GameDir -eq $GameDir) {
+        $manifest.Created += @($earlier.Created | Where-Object { $_ })
+        $manifest.Renamed += @($earlier.Renamed | Where-Object { $_ })
+    }
 }
 
 # --- Save backup, every time ---
@@ -142,26 +168,30 @@ if (-not (Test-Path $loaderPath)) {
 
 # --- The mod ---
 
+# Recorded whether they were there or not: nobody else makes files with these
+# names, and one left by an earlier install is still ours to take away.
 $asi = Join-Path $scripts 're0inv.asi'
-if (-not (Test-Path $asi)) { $manifest.Created += $asi }
+$manifest.Created += $asi
 Copy-Item $dll $asi -Force
 Write-Host "Installed: $asi" -ForegroundColor Green
 
 $iniPath = Join-Path $GameDir 're0inv.ini'
-if (-not (Test-Path $iniPath)) { $manifest.Created += $iniPath }
+$manifest.Created += $iniPath
 
-$ini = Get-Content (Join-Path $repo 're0inv.ini') -Raw
+$ini = Get-Content $iniSource -Raw
 
 # Anchored to the start of a line. Unanchored, "Slots=" also matches inside
 # "BoxSlots=", which silently rewrote the wrong setting.
-$ini = $ini -replace '(?m)^Slots=\d+', "Slots=$Slots"
-$ini = $ini -replace '(?m)^BoxSlots=\d+', "BoxSlots=$BoxSlots"
 $ini = $ini -replace '(?m)^Level=\w+', "Level=$LogLevel"
-$ini = $ini -replace '(?m)^DumpText=\d', ("DumpText=" + [int][bool]$DumpText)
 $ini = $ini -replace '(?m)^Probe=\d', ("Probe=" + [int][bool]$Probe)
-$ini = $ini -replace '(?m)^ItemBox=\d', ("ItemBox=" + [int][bool]$ItemBox)
-$ini = $ini -replace '(?m)^SkipDoors=\d', ("SkipDoors=" + [int][bool]$SkipDoors)
-$ini = $ini -replace '(?m)^SaveAnywhere=\d', ("SaveAnywhere=" + [int](-not $NoSaveAnywhere))
+if (-not $Package) {
+    $ini = $ini -replace '(?m)^Slots=\d+', "Slots=$Slots"
+    $ini = $ini -replace '(?m)^BoxSlots=\d+', "BoxSlots=$BoxSlots"
+    $ini = $ini -replace '(?m)^DumpText=\d', ("DumpText=" + [int][bool]$DumpText)
+    $ini = $ini -replace '(?m)^ItemBox=\d', ("ItemBox=" + [int][bool]$ItemBox)
+    $ini = $ini -replace '(?m)^SkipDoors=\d', ("SkipDoors=" + [int][bool]$SkipDoors)
+    $ini = $ini -replace '(?m)^SaveAnywhere=\d', ("SaveAnywhere=" + [int](-not $NoSaveAnywhere))
+}
 Set-Content $iniPath -Value $ini -Encoding utf8
 Write-Host "Installed: $iniPath" -ForegroundColor Green
 
@@ -170,8 +200,13 @@ $manifest.Created += (Join-Path $GameDir 're0inv.log')
 $manifest.Created += (Join-Path $GameDir 're0hd_text_dump.bin')
 $manifest.Created += (Join-Path $GameDir 're0inv_hang.dmp')
 $manifest.Created += (Join-Path $GameDir 're0inv_hang.txt')
+# With the box in the build, it also writes the typewriter's texts itself when
+# they are not there.
+Get-ChildItem (Join-Path $GameDir 'nativePC\arc\message') -Filter 'msg_*.arc' -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -match '^msg_[A-Za-z]+\.arc$' } |
+    ForEach-Object { $manifest.Created += (Join-Path $_.DirectoryName ($_.BaseName + '_inv.arc')) }
 
-$manifestPath = Join-Path $backupRoot 'manifest.json'
+$manifest.Created = @($manifest.Created | Select-Object -Unique)
 $manifest | ConvertTo-Json -Depth 5 | Set-Content $manifestPath -Encoding utf8
 
 Write-Host ''
