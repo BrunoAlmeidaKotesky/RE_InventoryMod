@@ -527,6 +527,14 @@ pub fn character_counts(character_id: i32) -> Option<bool> {
     crate::debug::memory::read_i32(character + OFFSET_COUNTED_WHILE_POSITIVE).map(|value| value > 0)
 }
 
+/// The object the two bags live in right now, read from the game's global.
+/// Zero when the game has none; `None` when the addresses are not known, or
+/// the global cannot be read.
+pub fn current_owner() -> Option<usize> {
+    let holder = addresses()?.bag_owner_holder;
+    crate::debug::memory::read_i32(holder).map(|owner| owner as u32 as usize)
+}
+
 /// The bag offset of the character being played, for code that has to know
 /// which of the two stores the screen's own selection is over.
 pub fn played_offset() -> Option<usize> {

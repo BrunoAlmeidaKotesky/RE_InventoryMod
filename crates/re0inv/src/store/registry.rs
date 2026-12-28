@@ -104,6 +104,38 @@ impl Entry {
         }
     }
 
+    /// What every look at the bag ends with: whatever the game wrote is taken
+    /// in, and the view shows the window again.
+    fn settle(&mut self) {
+        if crate::hook::panel::screen_holds_the_window() {
+            self.sync();
+        } else {
+            self.sync_for_the_world();
+        }
+    }
+
+    /// Makes the game's own bag say what the view says.
+    ///
+    /// Code that reaches it without an accessor then sees the visible slots
+    /// rather than a stale copy, and it is what makes comparing the two mean
+    /// anything.
+    ///
+    /// # Safety
+    /// `own` must be this entry's bag inside the game's object, still alive.
+    unsafe fn publish_to(&mut self, own: *mut Bag) {
+        let published = self.read_view();
+        write(own, &published);
+        self.mirror = published;
+    }
+
+    /// Whether the memory this entry is keyed on still holds the bag this mod
+    /// last published there, so that writing to it is writing to the game's
+    /// bag and to nothing else.
+    fn own_is_ours(&self) -> bool {
+        let still_the_owner = crate::hook::accessor::current_owner().is_none_or(|current| current == self.owner);
+        still_the_owner && read_bag_guarded(self.owner + self.offset) == Some(self.mirror)
+    }
+
     /// Publishes a window just rebuilt from the side file.
     ///
     /// No read-back: the view still shows whatever position the old window
@@ -307,20 +339,10 @@ pub unsafe fn view_for(owner: usize, offset: usize) -> *mut Bag {
             );
         }
 
-        if crate::hook::panel::screen_holds_the_window() {
-            entry.sync();
-        } else {
-            entry.sync_for_the_world();
-        }
+        entry.settle();
     }
 
-    // Keep the game's own bag showing what the view shows. Code that reaches it
-    // without an accessor then sees the visible slots rather than a stale copy,
-    // and this is also what makes the comparison above mean anything.
-    let published = entry.read_view();
-    write(own_ptr, &published);
-    entry.mirror = published;
-
+    entry.publish_to(own_ptr);
     entry.report();
 
     entry.view
@@ -476,6 +498,16 @@ pub fn positions() -> Vec<(usize, usize, usize, usize)> {
 // --- Surviving a save and a reload ---
 
 /// Every store as it stands, for writing to the side file.
+///
+/// Called as the game starts filling a save slot, before it copies its own
+/// bags into it (`0x004DDDD0`, called at `0x006138D6`; this runs at
+/// `0x006136D9`). Those bags are brought up to date here. They hold what the
+/// view held the last time the game asked for it, and the game goes on
+/// writing into the view after that: closing the inventory reorganizes the
+/// six it was handed, and with one character alone nothing asks for them
+/// again before a save made on the spot. The save then held one version of
+/// the six and the record another, the two did not match on load, and
+/// everything outside the window was dropped.
 pub fn snapshot() -> Vec<(usize, usize, Vec<Item>)> {
     let Ok(mut registry) = REGISTRY.lock() else {
         return Vec::new();
@@ -486,15 +518,18 @@ pub fn snapshot() -> Vec<(usize, usize, Vec<Item>)> {
         .iter_mut()
         .map(|entry| {
             // Take in whatever the game has written since the last accessor
-            // call, so what goes into the file is what the player has now.
-            let bag = entry.read_view();
-            entry.window.read_from(&bag);
+            // call, so what goes into the file is what the player has now,
+            // and hand the game the same six to save.
+            entry.settle();
+            if entry.own_is_ours() {
+                // Safety: the bag was just read there, through the guarded
+                // path, and it is the one this mod last wrote.
+                unsafe { entry.publish_to((entry.owner + entry.offset) as *mut Bag) };
+            }
 
-            // The game is about to write its own bag into the save, and that
-            // is what the record will be matched against on load. So the
-            // position recorded is wherever those six sit in the store, not
-            // where the window happens to be: the two drift apart whenever
-            // the window moved after the last accessor call.
+            // The game's own bag is what the record will be matched against
+            // on load. So the position recorded is wherever those six sit in
+            // the store, whatever the window says.
             //
             // Read through the guarded path: an entry can outlive its owner
             // if the game freed the object without a load in between, and a
@@ -1359,5 +1394,74 @@ pub(crate) mod tests {
         let left = store_ids(owner, FIRST);
         assert!(!left.contains(&0x42), "the item chosen is the one put down");
         assert_eq!(left[..4], [HANDGUN, 0x10, HOOKSHOT, TAIL]);
+    }
+
+    // --- A save made after the game last asked for a bag ---
+
+    /// What the game's `organize` (`0x004DA9D0`) leaves in the six it was
+    /// handed: the two-slot items first, each followed by a filler counted 1,
+    /// then the single items, and no hole between them.
+    fn game_organizes(view: *mut Bag) {
+        let mut bag = unsafe { read(view) };
+        let (mut pairs, mut singles) = (Vec::new(), Vec::new());
+
+        for item in bag.items.iter().filter(|item| !item.is_empty() && item.id != TAIL) {
+            if crate::game::inventory::is_two_slot(item.id) {
+                pairs.extend([*item, Item { id: TAIL, count: 1 }]);
+            } else {
+                singles.push(*item);
+            }
+        }
+
+        pairs.extend(singles);
+        pairs.resize(BAG_SIZE, Item::EMPTY);
+        bag.items.copy_from_slice(&pairs);
+        unsafe { write(view, &bag) };
+    }
+
+    /// The game copies its own bag into the save, and a load copies it back.
+    fn own_items(owner: usize, offset: usize) -> [Item; BAG_SIZE] {
+        unsafe { read((owner + offset) as *const Bag) }.items
+    }
+
+    /// The report: "lost my grappling hook on the start when I reloaded the
+    /// game". Closing the inventory organizes the six the game was handed,
+    /// and with one character alone nothing asks for that bag again before a
+    /// save made on the spot. The game then saved its own copy from before,
+    /// the record described the six from after, and on load the two did not
+    /// match: everything outside the window was dropped, and the box with it.
+    #[test]
+    fn a_save_right_after_the_inventory_closes_brings_everything_back() {
+        let _turn = serial();
+        let owner = fresh_owner();
+
+        game_writes(owner, FIRST, &[HANDGUN, 0x10, 0x11, 0x12, 0x13, 0x14]);
+        with_view(view_of(owner, FIRST), |window| {
+            for (index, id) in (6..12).zip([0x40, 0, HOOKSHOT, TAIL, 0x41, 0]) {
+                window.store_mut().set(index, if id == 0 { Item::EMPTY } else { item(id) });
+            }
+            window.set_position(6);
+        });
+
+        // The last question, and what the game does with the answer.
+        game_organizes(view_of(owner, FIRST));
+
+        let saved = snapshot();
+        let in_the_save = own_items(owner, FIRST);
+        let (_, position, items) = &saved[0];
+        assert_eq!(items[*position..*position + BAG_SIZE], in_the_save);
+
+        // The load.
+        let restores = saved
+            .into_iter()
+            .map(|(offset, position, items)| Restore { offset, position, items })
+            .collect();
+        forget_all();
+        stage(restores);
+
+        let back = store_ids(owner, FIRST);
+        for id in [HANDGUN, 0x10, 0x11, 0x12, 0x13, 0x14, 0x40, HOOKSHOT, 0x41] {
+            assert!(back.contains(&id), "{id:#x} did not survive the reload: {back:?}");
+        }
     }
 }
