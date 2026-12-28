@@ -94,6 +94,9 @@ pub mod item_box {
 
     pub fn set_contents(_items: Vec<Item>) {}
 
+    #[cfg(test)]
+    pub(crate) fn switch_off() {}
+
     pub fn item_in_view(_slot: usize) -> Option<Item> {
         None
     }

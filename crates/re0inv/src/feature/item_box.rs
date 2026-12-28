@@ -211,6 +211,13 @@ pub fn exists() -> bool {
     STORAGE.lock().map(|s| s.is_some()).unwrap_or(false)
 }
 
+/// Puts the tests of a session without a box in one, whatever the test
+/// before them did.
+#[cfg(test)]
+pub(crate) fn switch_off() {
+    *STORAGE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 /// The state of this module's locks, for the hang report.
 pub fn lock_states() -> Vec<(&'static str, &'static str)> {
     use crate::debug::hang::describe_lock;

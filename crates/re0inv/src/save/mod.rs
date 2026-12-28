@@ -88,6 +88,11 @@ static NEW_GAME: AtomicUsize = AtomicUsize::new(0);
 /// Where the side file lives, decided once at startup.
 static PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
 
+/// What the box of the game being played holds, while there is no box to hold
+/// it: the feature is switched off, or not in this build. `None` until a load
+/// or a new game says.
+static BOX_SET_ASIDE: Mutex<Option<Vec<Item>>> = Mutex::new(None);
+
 // --- Telling the player's save from the game's own housekeeping ---
 //
 // The two hooked routines are per-slot copies, and the game has bulk uses for
@@ -393,12 +398,17 @@ extern "C" fn on_save(slot: u32) {
         // recording the resulting nothing would erase what a previous session
         // stored — turning a feature off must not cost the player its
         // contents. The same goes for the stores if none are registered.
+        //
+        // The box carried is the one of the game being played, which is not
+        // always the one last saved in this slot.
         let previous = current.get(slot as u8);
 
         let box_items = if crate::feature::item_box::exists() {
             crate::feature::item_box::contents()
         } else {
-            previous.map(|p| p.box_items.clone()).unwrap_or_default()
+            box_set_aside()
+                .or_else(|| previous.map(|p| p.box_items.clone()))
+                .unwrap_or_default()
         };
 
         let stores = if stores.is_empty() {
@@ -476,6 +486,7 @@ extern "C" fn on_load(slot: u32) {
         // this save has box contents recorded, they are put in below; if not,
         // empty is the honest answer.
         crate::feature::item_box::set_contents(Vec::new());
+        set_box_aside(Vec::new());
 
         if slot >= SAVE_SLOTS {
             return;
@@ -546,9 +557,35 @@ extern "C" fn on_load(slot: u32) {
         // which cost players everything they had stored. It is this slot's
         // box; at worst it is an older one, and that is the cheaper mistake.
         if !data.box_items.is_empty() {
+            if !crate::feature::item_box::exists() {
+                log_info!(
+                    "There is no item box in this session. What this save has in it, {} item(s), \
+                     stays in the file beside it.",
+                    occupied(&data.box_items)
+                );
+                set_box_aside(data.box_items);
+                return;
+            }
             crate::feature::item_box::set_contents(data.box_items);
         }
     });
+}
+
+/// The box of the game being played, when there is no box to ask.
+pub fn box_set_aside() -> Option<Vec<Item>> {
+    BOX_SET_ASIDE.lock().ok()?.clone()
+}
+
+pub(crate) fn set_box_aside(items: Vec<Item>) {
+    if let Ok(mut aside) = BOX_SET_ASIDE.lock() {
+        *aside = Some(items);
+    }
+}
+
+/// Every lock taken in here while the game waits, as the hang watchdog
+/// reports it.
+pub fn lock_states() -> Vec<(&'static str, &'static str)> {
+    vec![("box set aside", crate::debug::hang::describe_lock(&BOX_SET_ASIDE))]
 }
 
 /// The six slots of one bag in the save about to be loaded, straight from the
@@ -646,6 +683,7 @@ extern "C" fn on_new_game() {
         crate::hook::panel::forget_menu();
         registry::forget_all();
         crate::feature::item_box::set_contents(Vec::new());
+        set_box_aside(Vec::new());
         log_info!("New game: the box and the extra slots start empty.");
     });
 }
@@ -939,6 +977,37 @@ mod tests {
 
         #[cfg(feature = "itembox")]
         assert!(crate::feature::item_box::contents().iter().any(|item| item.id == 45));
+    }
+
+    /// The box is switched off, or this build has none. What the game being
+    /// played has in it goes with that game into whichever slot it is saved,
+    /// not with whatever was saved there before.
+    #[test]
+    fn a_box_that_is_switched_off_follows_the_game_into_another_slot() {
+        const OTHER: u32 = 3;
+
+        let _turn = serial();
+        let mut game = Game::new("aside");
+        crate::feature::item_box::switch_off();
+
+        let boxed = |id: i32| six([id, 0, 0, 0, 0, 0]).to_vec();
+        let mut file = SaveFile::default();
+        for (slot, id) in [(SLOT, 45), (OTHER, 46)] {
+            file.put(SlotData { slot: slot as u8, box_items: boxed(id), stores: Vec::new() });
+        }
+        write_file(&file);
+        let in_the_box_of = |slot: u32| read_file().get(slot as u8).map(|data| data.box_items.clone());
+
+        game.loads();
+        on_save(OTHER);
+        assert_eq!(in_the_box_of(OTHER), Some(boxed(45)));
+        assert_eq!(in_the_box_of(SLOT), Some(boxed(45)));
+
+        // A new game over an old save has a box with nothing in it.
+        on_new_game();
+        on_save(OTHER);
+        assert_eq!(in_the_box_of(OTHER), Some(Vec::new()));
+        assert_eq!(in_the_box_of(SLOT), Some(boxed(45)));
     }
 
     /// Two records for one bag, from versions that could write that. The one
