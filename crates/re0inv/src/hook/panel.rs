@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use crate::core::logging::{log_debug, log_info};
 use crate::game::inventory::BAG_SIZE;
+use crate::store::window::ROWS;
 
 /// Draws logged before going quiet. Enough to tell "once per open" from "once
 /// per frame" without filling the file.
@@ -62,12 +63,45 @@ pub fn set_draw(address: usize) {
 /// is not going to.
 const REDRAW_DEADLINE: Duration = Duration::from_millis(500);
 
+/// Which slots the panels have on them: for each bag the rows of its store
+/// that are in view, and for the box, while it is up, its first slot.
+#[derive(Debug, PartialEq, Eq)]
+struct InView {
+    bags: Vec<(usize, [Option<usize>; ROWS])>,
+    the_box: Option<usize>,
+}
+
+impl InView {
+    fn now() -> InView {
+        let the_box = crate::feature::item_box::is_open()
+            .then(crate::feature::item_box::state)
+            .flatten()
+            .map(|(position, _, _)| position);
+
+        InView { bags: crate::store::registry::rows_shown(), the_box }
+    }
+}
+
+/// What was in view when the pictures were last made.
+static PICTURED: Mutex<Option<InView>> = Mutex::new(None);
+
+/// Whether the pictures are of other slots than the ones now in view.
+///
+/// The name and the text of an item come off the bag on every frame, the
+/// pictures only from a draw, and the action goes to what the bag holds. With
+/// the two on different pages the player leaves, uses or exchanges an item
+/// other than the one the cursor is on. It took a scroll while choosing the
+/// second item of a Combine and a change of mind: the window went back to
+/// where it was with nobody asking for a redraw. Whoever moves a window may
+/// forget to ask again, so this looks instead.
+fn pictures_are_old() -> bool {
+    let now = InView::now();
+    PICTURED.lock().is_ok_and(|pictured| pictured.as_ref().is_some_and(|then| *then != now))
+}
+
 /// Says the panel is out of date.
 ///
-/// The item descriptions come off the bag every frame and update on their own,
-/// but the icons are built once when the inventory opens. So changing what the
-/// bag holds is not enough on its own: the drawing has to be asked to run
-/// again.
+/// For what `pictures_are_old` cannot see: other items in the same slots.
 pub fn request_redraw() {
     if let Ok(mut requested) = REQUESTED_AT.lock() {
         *requested = Some(Instant::now());
@@ -90,7 +124,8 @@ fn take_request() -> bool {
     }
 }
 
-/// Redraws the panel if it was asked for, and if that is safe here.
+/// Redraws the panel if it was asked for or a window has moved since the last
+/// draw, and if that is safe here.
 ///
 /// Called from the bag accessor, which the game reaches on its own thread while
 /// a frame is in progress. Doing it from the mod's input thread instead would
@@ -100,7 +135,13 @@ fn take_request() -> bool {
 /// The menu object must still be alive, and the caller must hold no lock the
 /// drawing path will want: it asks for the bags, which comes straight back
 /// through this mod.
-pub unsafe fn redraw_if_requested() {
+pub unsafe fn redraw_if_needed() {
+    // The drawing function asks for the bags, which lands back here. Whatever
+    // came up meanwhile is seen to by the first look after it.
+    if REDRAWING.load(Ordering::Relaxed) {
+        return;
+    }
+
     // Only while the screen is up and interactive. Its object may be freed
     // once it is gone, and while it opens its widgets may not exist yet: a
     // redraw then is the same null write either way. Checked before the
@@ -109,14 +150,16 @@ pub unsafe fn redraw_if_requested() {
         return;
     }
 
-    if !take_request() {
+    let Some(menu) = menu() else { return };
+
+    // Examine, Files and the others have the screen to themselves; the list
+    // is put right once it is back.
+    let list_on_screen = || Fields::of(menu).is_some_and(|fields| fields.screen == SCREEN_LIST);
+    let asked = take_request();
+    let moved = !asked && list_on_screen() && pictures_are_old();
+    if !asked && !moved {
         return;
     }
-
-    let Some(menu) = menu() else {
-        log_info!("Redraw wanted, but the panel has never been drawn.");
-        return;
-    };
 
     let draw = DRAW.load(Ordering::Relaxed);
     if draw == 0 {
@@ -124,18 +167,16 @@ pub unsafe fn redraw_if_requested() {
         return;
     }
 
-    // The drawing function asks for a bag, which lands back here. Without this
-    // the first redraw would ask for another, forever.
-    if REDRAWING.swap(true, Ordering::Relaxed) {
-        log_info!("Redraw wanted, but one is already running.");
-        return;
+    if moved {
+        log_info!("The panel had other slots on it than the bag; drawing it again.");
+    } else {
+        log_info!("Redrawing panel 0x{menu:08X} through 0x{draw:08X}.");
     }
-
-    log_info!("Redrawing panel 0x{menu:08X} through 0x{draw:08X}.");
 
     // Cleared by the guard even if the call below unwinds, which a plain store
     // after it would not do. A stuck flag would silently disable every redraw
     // from then on.
+    REDRAWING.store(true, Ordering::Relaxed);
     let _guard = RedrawGuard;
 
     crate::game::call::thiscall0(draw, menu);
@@ -202,6 +243,9 @@ pub const PHASE_SECOND_ITEM: i32 = 11;
 /// before closing. An action writes it for the next frame, which is why it was
 /// taken for a one-frame transition once.
 const OFFSET_SCREEN: usize = 0x290;
+
+/// The item list, the only one that the phase belongs to.
+const SCREEN_LIST: i32 = 0;
 
 /// "Take the Green Herb?" and its answers, run by `0x005E1020`.
 const SCREEN_TAKING: i32 = 2;
@@ -1075,10 +1119,11 @@ pub unsafe fn pull_partner_cursor_left() {
 }
 
 /// The state of this module's locks, for the hang report.
-pub fn lock_states() -> [(&'static str, &'static str); 2] {
+pub fn lock_states() -> [(&'static str, &'static str); 3] {
     use crate::debug::hang::describe_lock;
     [
         ("redraw request", describe_lock(&REQUESTED_AT)),
+        ("slots on the panel", describe_lock(&PICTURED)),
         ("saved exchange flag", describe_lock(&SAVED_EXCHANGE)),
     ]
 }
@@ -1121,6 +1166,13 @@ extern "C" fn observe(menu: usize) {
     let _ = std::panic::catch_unwind(|| {
         if menu != 0 && menu.is_multiple_of(4) {
             MENU.store(menu, Ordering::Relaxed);
+
+            // Before any of the bags is read: a scroll that comes in between
+            // then reads as one that came after.
+            let in_view = InView::now();
+            if let Ok(mut pictured) = PICTURED.lock() {
+                *pictured = Some(in_view);
+            }
 
             // The box lives in the partner's half, and that half is only drawn
             // and only interactive when the game thinks a partner is there.
@@ -1227,7 +1279,6 @@ pub(crate) mod tests {
         }
     }
 
-    const LIST: i32 = 0;
     const EXAMINE: i32 = 1;
     const PARTNER_COMMANDS: i32 = 3;
     const FILES: i32 = 4;
@@ -1252,7 +1303,7 @@ pub(crate) mod tests {
         for (screen, closing) in gone {
             for left in 1..=PHASE_LAST {
                 menu.phase(left);
-                menu.screen(LIST, NOT_CLOSING);
+                menu.screen(SCREEN_LIST, NOT_CLOSING);
                 assert_eq!(phase(), Some(left));
 
                 menu.screen(screen, closing);
@@ -1270,7 +1321,7 @@ pub(crate) mod tests {
         let mut menu = FakeMenu::new();
 
         let waiting = [
-            (LIST, NOT_CLOSING),
+            (SCREEN_LIST, NOT_CLOSING),
             (EXAMINE, NOT_CLOSING),
             (PARTNER_COMMANDS, NOT_CLOSING),
             (FILES, NOT_CLOSING),
@@ -1309,7 +1360,7 @@ pub(crate) mod tests {
     /// behind and the map looked at from the room.
     #[test]
     fn the_step_that_shows_the_screen_goes_by_what_came_before() {
-        let fields = Fields { shown: true, screen: LIST, phase: 3, closing: NOT_CLOSING };
+        let fields = Fields { shown: true, screen: SCREEN_LIST, phase: 3, closing: NOT_CLOSING };
 
         assert!(list_is_up(fields, Some(STEP_SHOWING), true));
         assert!(!list_is_up(fields, Some(STEP_SHOWING), false));
@@ -1333,7 +1384,7 @@ pub(crate) mod tests {
         phase();
         assert!(!was_up());
 
-        menu.screen(LIST, NOT_CLOSING);
+        menu.screen(SCREEN_LIST, NOT_CLOSING);
         phase();
         assert!(was_up());
         menu.phase(PHASE_CLOSED);
@@ -1371,6 +1422,191 @@ pub(crate) mod tests {
         menu.cursor(782_761_984);
         assert_eq!(phase(), None);
         assert_eq!(super::menu(), None);
+    }
+
+    // --- Pictures and items on the same page ---
+
+    use crate::store::registry;
+    use crate::store::registry::tests::{fresh_owner, serial, view_of, FIRST, SECOND};
+
+    static FAKE_DRAWS: AtomicUsize = AtomicUsize::new(0);
+    static DRAWING: AtomicBool = AtomicBool::new(false);
+    static DRAWN_INSIDE_A_DRAW: AtomicBool = AtomicBool::new(false);
+    /// Set to have the player scroll while the next draw is under way.
+    static SCROLL_MEANWHILE: AtomicBool = AtomicBool::new(false);
+
+    /// Stands in for the game's drawing function: goes through the hook over
+    /// its entry, then asks for the bags, which lands in the redraw again.
+    extern "C" fn fake_draw() {
+        FAKE_DRAWS.fetch_add(1, Ordering::Relaxed);
+        if DRAWING.swap(true, Ordering::Relaxed) {
+            DRAWN_INSIDE_A_DRAW.store(true, Ordering::Relaxed);
+        }
+
+        observe(super::menu().unwrap());
+        if SCROLL_MEANWHILE.swap(false, Ordering::Relaxed) {
+            registry::scroll_offset(FIRST, 1);
+            request_redraw();
+        }
+        a_bag_is_asked_for();
+        DRAWING.store(false, Ordering::Relaxed);
+    }
+
+    fn a_bag_is_asked_for() {
+        // Safety: the drawing function is the one above.
+        unsafe { redraw_if_needed() };
+    }
+
+    /// Both characters' bags on the panel just drawn, with the fake drawing
+    /// function in place until this is dropped.
+    struct Panel {
+        menu: FakeMenu,
+        _turn: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl Panel {
+        fn drawn() -> Panel {
+            let turn = serial();
+            let owner = fresh_owner();
+            view_of(owner, FIRST);
+            view_of(owner, SECOND);
+
+            let panel = Panel { menu: FakeMenu::new(), _turn: turn };
+            set_draw(fake_draw as extern "C" fn() as usize);
+            take_request();
+            observe(super::menu().unwrap());
+            FAKE_DRAWS.store(0, Ordering::Relaxed);
+            panel
+        }
+
+        /// How often the panel is drawn over the next few frames.
+        fn draws(&self) -> usize {
+            (0..3).for_each(|_| a_bag_is_asked_for());
+            FAKE_DRAWS.swap(0, Ordering::Relaxed)
+        }
+    }
+
+    impl Drop for Panel {
+        fn drop(&mut self) {
+            set_draw(0);
+        }
+    }
+
+    /// The first item of a Combine chosen, a scroll in search of the second,
+    /// and a change of mind. The window goes back to where it was; the panel
+    /// went on showing the page of the scroll, and the cursor on the picture
+    /// of the hookshot worked on the handgun.
+    #[test]
+    fn a_combine_given_up_after_a_scroll_gets_its_pictures_back() {
+        let mut panel = Panel::drawn();
+        panel.menu.phase(PHASE_SECOND_ITEM);
+        panel.menu.cursor(2);
+
+        assert!(registry::pin_row(FIRST, 1));
+        assert_eq!(panel.draws(), 0, "holding a row shows nothing else");
+
+        assert!(registry::scroll_offset(FIRST, 2));
+        assert_eq!(panel.draws(), 1);
+
+        panel.menu.phase(6);
+        assert!(registry::unpin(FIRST, Some(2)));
+        assert_eq!(panel.draws(), 1);
+    }
+
+    #[test]
+    fn a_window_that_stays_put_is_not_drawn_again() {
+        let mut panel = Panel::drawn();
+        for at in 0..=PHASE_LAST {
+            panel.menu.phase(at);
+            assert_eq!(panel.draws(), 0, "phase {at}");
+        }
+    }
+
+    /// The question about the item in the room looks for a free slot on every
+    /// page. The list that "Use" brings up finds the window where that left
+    /// it, and pictures from when the screen opened.
+    #[test]
+    fn the_list_over_an_item_being_taken_shows_the_page_it_works_on() {
+        let mut panel = Panel::drawn();
+        panel.menu.screen(SCREEN_TAKING, NOT_CLOSING);
+        registry::scroll_offset(FIRST, 2);
+        assert_eq!(panel.draws(), 0, "nothing to choose from yet");
+
+        panel.menu.screen(SCREEN_LIST, NOT_CLOSING);
+        panel.menu.phase(5);
+        assert_eq!(panel.draws(), 1);
+    }
+
+    /// The panel is not drawn over a screen that has taken its place, nor over
+    /// one that is not there; the list is put right when it is back.
+    #[test]
+    fn the_panel_is_only_drawn_again_with_the_list_on_screen() {
+        let mut panel = Panel::drawn();
+        panel.menu.phase(6);
+        registry::scroll_offset(SECOND, 1);
+
+        for screen in [EXAMINE, PARTNER_COMMANDS, FILES, PERSONAL_ITEM, SCREEN_FADING, SCREEN_GONE] {
+            for closing in [NOT_CLOSING, CLOSING_FOR_THE_MAP, CLOSING_FOR_THE_OPTIONS, BACK_TO_THE_WORLD] {
+                panel.menu.screen(screen, closing);
+                assert_eq!(panel.draws(), 0, "screen {screen}, closing {closing}");
+            }
+        }
+
+        panel.menu.screen(SCREEN_LIST, NOT_CLOSING);
+        for not_yet in [PHASE_CLOSED, 1] {
+            panel.menu.phase(not_yet);
+            assert_eq!(panel.draws(), 0, "phase {not_yet}");
+        }
+
+        panel.menu.phase(6);
+        assert_eq!(panel.draws(), 1);
+    }
+
+    /// Asked for is asked for, moved or not, and once.
+    #[test]
+    fn a_redraw_that_was_asked_for_is_made_once() {
+        let mut panel = Panel::drawn();
+        panel.menu.phase(PHASE_BROWSING);
+
+        request_redraw();
+        assert_eq!(panel.draws(), 1);
+
+        registry::scroll_offset(FIRST, 1);
+        request_redraw();
+        assert_eq!(panel.draws(), 1);
+    }
+
+    /// The polling thread scrolls whenever the player does. The draw under
+    /// way has read half of the slots by then, so it is made again, after it.
+    #[test]
+    fn a_scroll_in_the_middle_of_a_draw_is_drawn_right_after_it() {
+        let mut panel = Panel::drawn();
+        panel.menu.phase(PHASE_BROWSING);
+
+        SCROLL_MEANWHILE.store(true, Ordering::Relaxed);
+        request_redraw();
+        assert_eq!(panel.draws(), 2);
+        assert!(!DRAWN_INSIDE_A_DRAW.swap(false, Ordering::Relaxed));
+    }
+
+    #[cfg(feature = "itembox")]
+    #[test]
+    fn the_box_is_drawn_again_when_its_window_moves() {
+        use crate::feature::item_box;
+
+        let mut panel = Panel::drawn();
+        item_box::enable(24);
+        panel.menu.phase(PHASE_BROWSING);
+        assert_eq!(panel.draws(), 0);
+
+        item_box::open_from_typewriter();
+        assert_eq!(panel.draws(), 1, "the box in place of the partner");
+        assert!(item_box::scroll(1));
+        assert_eq!(panel.draws(), 1);
+
+        item_box::abandon();
+        assert_eq!(panel.draws(), 1, "the partner in place of the box");
+        item_box::switch_off();
     }
 
     /// Three stand-ins for text nodes, and lines that hang on them.
@@ -1425,7 +1661,7 @@ pub(crate) mod tests {
         for screen in [EXAMINE, PARTNER_COMMANDS, FILES, PERSONAL_ITEM] {
             assert!(!list_has_the_middle(submenu, Some(screen), OPENED_NORMALLY), "screen {screen}");
         }
-        for screen in [Some(LIST), Some(SCREEN_FADING), None] {
+        for screen in [Some(SCREEN_LIST), Some(SCREEN_FADING), None] {
             assert!(list_has_the_middle(submenu, screen, OPENED_NORMALLY), "screen {screen:?}");
         }
     }
@@ -1438,7 +1674,7 @@ pub(crate) mod tests {
         let _turn = crate::store::registry::tests::serial();
         let mut menu = FakeMenu::new();
 
-        for (left, screen) in [(PHASE_CLOSED, SCREEN_GONE), (5, SCREEN_GONE), (PHASE_CLOSED, LIST)] {
+        for (left, screen) in [(PHASE_CLOSED, SCREEN_GONE), (5, SCREEN_GONE), (PHASE_CLOSED, SCREEN_LIST)] {
             menu.phase(left);
             menu.screen(screen, NOT_CLOSING);
 
@@ -1461,7 +1697,7 @@ pub(crate) mod tests {
 
         menu.phase(5);
         assert!(has_lines_to_keep(address));
-        assert!(list_has_the_middle(phase(), Some(LIST), Some(1)));
+        assert!(list_has_the_middle(phase(), Some(SCREEN_LIST), Some(1)));
 
         menu.screen(SCREEN_TAKING, NOT_CLOSING);
         assert!(has_lines_to_keep(address));
@@ -1481,7 +1717,7 @@ pub(crate) mod tests {
     #[test]
     fn the_counter_is_there_when_the_list_opens_over_an_item_being_taken() {
         for phase in 1..=PHASE_LAST {
-            assert!(list_has_the_middle(Some(phase), Some(LIST), Some(1)), "phase {phase}");
+            assert!(list_has_the_middle(Some(phase), Some(SCREEN_LIST), Some(1)), "phase {phase}");
         }
     }
 }

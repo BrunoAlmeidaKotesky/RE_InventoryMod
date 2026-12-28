@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use crate::core::logging::{log_debug, log_info, log_warn};
 use crate::game::inventory::{Bag, Item, BAG_SIZE};
-use crate::store::window::Window;
+use crate::store::window::{Window, ROWS};
 
 /// One character's storage, and the bag the game is shown in its place.
 struct Entry {
@@ -473,6 +473,19 @@ pub fn keep_equipped_visible_all() {
         for entry in registry.entries.iter_mut() {
             entry.sync_for_the_world();
         }
+    }
+}
+
+/// Which part of its store each bag is showing, by address; see
+/// `Window::rows_shown`.
+pub fn rows_shown() -> Vec<(usize, [Option<usize>; ROWS])> {
+    match REGISTRY.lock() {
+        Ok(registry) => registry
+            .entries
+            .iter()
+            .map(|entry| (entry.owner + entry.offset, entry.window.rows_shown()))
+            .collect(),
+        Err(_) => Vec::new(),
     }
 }
 

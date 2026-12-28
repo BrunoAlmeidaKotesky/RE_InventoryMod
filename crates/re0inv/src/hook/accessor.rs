@@ -292,8 +292,8 @@ fn note_partner(answered: bool) {
 ///
 /// An accessor is that moment while the inventory is up: the game calls one
 /// at least once per drawn frame, and by the end of it the store's lock has
-/// been released. A redraw asked for by the polling thread happens here;
-/// doing it from the polling thread would be touching the game's objects
+/// been released. The redraw a scroll on the polling thread calls for happens
+/// here; doing it from the polling thread would be touching the game's objects
 /// while the game is using them. Out of the inventory the moment is
 /// `hook::frame`'s.
 fn on_the_games_thread() {
@@ -301,7 +301,7 @@ fn on_the_games_thread() {
     // own functions, so this is the game's thread, and both callees check
     // what they were given before acting on it.
     unsafe {
-        crate::hook::panel::redraw_if_requested();
+        crate::hook::panel::redraw_if_needed();
         crate::hook::panel::tick_lines();
     }
     crate::hook::frame::stand_in();

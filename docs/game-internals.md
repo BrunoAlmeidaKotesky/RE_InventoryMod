@@ -533,6 +533,16 @@ own; the item *icons* do not. Changing what a bag holds while the inventory is
 open therefore shows in the text and not in the pictures until it is closed and
 reopened, unless the drawing is asked to run again.
 
+That is worse than it looks, because an action goes to what the bag holds and
+the player goes by the picture. Seen in the game with v1.5.0's rules: choose
+Combine, scroll to look for the second item, and go back. The mod let go of the
+row it had been holding, the window returned to where it was, nobody asked for a
+redraw, and with the cursor on the picture of the hookshot the text said
+"Handgun" and so did every action. The mod now notes which slots each panel had
+at the last draw, compares them each time a bag is asked for with the list on
+screen (`+0x290` is 0, phase 2 or later), and draws again if they differ. The
+game itself runs `0x005E7240` from any of those phases.
+
 ### Related
 
 `0x004DC820` is the game's own "how many slots does this item take" function,

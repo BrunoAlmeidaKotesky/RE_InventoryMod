@@ -16,7 +16,7 @@ use crate::store::slots::Slots;
 const NOTHING_EQUIPPED: i32 = -1;
 
 /// Rows in the window. Two slots each.
-const ROWS: usize = BAG_SIZE / 2;
+pub const ROWS: usize = BAG_SIZE / 2;
 
 /// A visible row held on one store row while the other rows keep sliding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -541,6 +541,12 @@ impl Window {
         self.position = (sequence_row * 2).min(self.max_position());
     }
 
+    /// The store index each visible row starts at: all there is to say about
+    /// which part of the store the six slots are showing.
+    pub fn rows_shown(&self) -> [Option<usize>; ROWS] {
+        std::array::from_fn(|row| self.store_index(row * 2))
+    }
+
     pub fn is_pinned(&self) -> bool {
         self.pin.is_some()
     }
@@ -627,6 +633,44 @@ mod tests {
 
         window.set_position(6);
         assert_eq!(ids(&window), [HERB, HERB + 1]);
+    }
+
+    /// Holding a row leaves what is on screen as it is, and scrolling around
+    /// it does not: that is what tells a panel that has to be drawn again.
+    #[test]
+    fn the_rows_shown_change_with_a_scroll_and_not_with_a_hold() {
+        for position in [0, 2, 6] {
+            for row in 0..ROWS {
+                let mut window = filled_window(12);
+                window.set_position(position);
+                let before = window.rows_shown();
+                assert_eq!(before, [0, 2, 4].map(|slot| Some(position + slot)));
+
+                window.pin_row(row);
+                assert_eq!(window.rows_shown(), before, "row {row} held at {position}");
+
+                assert!(window.scroll_rows(if position == 6 { -1 } else { 1 }));
+                assert_ne!(window.rows_shown(), before, "scrolled with row {row} held at {position}");
+
+                window.unpin(Some(row * 2));
+                assert_eq!(window.rows_shown(), before, "row {row} let go at {position}");
+            }
+        }
+    }
+
+    /// The position alone does not say it: let go with nothing to keep in
+    /// place, the window stays where it was scrolled to and one row changes.
+    #[test]
+    fn letting_a_row_go_can_change_what_is_shown_without_moving_the_window() {
+        let mut window = filled_window(12);
+        window.pin_row(1);
+        window.scroll_rows(2);
+        assert_eq!(window.rows_shown(), [6, 2, 8].map(Some));
+
+        let position = window.position();
+        window.unpin(None);
+        assert_eq!(window.position(), position);
+        assert_eq!(window.rows_shown(), [4, 6, 8].map(Some));
     }
 
     /// A record is the whole store, empties included. Measuring its length
