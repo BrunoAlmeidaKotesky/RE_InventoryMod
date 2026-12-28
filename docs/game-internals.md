@@ -800,6 +800,11 @@ writer, every reader of the live byte only compares it with `0x0C`. No code
 writes it back on load: the only register write to it in the whole image is
 the typewriter's.
 
+Phase 6 outlives what is seen of it. Watched on 2026-12-28 by reading the
+phase through a save: the list is gone about seven seconds after the key, and
+the phase stays 6 for another ten before 1 comes back. The inventory does not
+open until then. It is the same after a typewriter, and with nothing saved.
+
 ### Save rooms and their labels
 
 The label is an index into `message_savepoint`, which has thirteen names:
@@ -861,8 +866,9 @@ that stands in a room and has to be found the same way later.
 | `+0x0C` | what it is: `0x71` an item lying there, `0x78` one a script hands over, 0 an item that was picked up |
 | `+0x10` | the item's id |
 | `+0x14` | a 16-bit event: if not zero, the item is only there once flag 786 + this is set (`0x0057DA5E`, `0x0057DA66`) |
-| `+0x20` | how many |
+| `+0x20` | how many there were at first |
 | `+0x41` | 1 once an item handed over by a script was taken |
+| `+0x44` | how many there are now: part of a pile can be taken and the rest left lying |
 
 A new game fills it from one of the game's placement tables, by difficulty.
 `+0x24FAC` of the manager is how many entries that made, `-1` before the first
@@ -919,6 +925,32 @@ tests under "Opening the save screen" looks at. Bit 0 is `anim_stop`
 (`0x0056CC82`) and `Demo_Start` (`0x00571C9A`), cleared by `PlayerContinue`
 (`0x0056C72D`). A script that takes an item away and plays the scene of its
 use holds the player for all of it.
+
+### Life, and losing it
+
+A character's life is the word at `+0x1030`: `0x00522DF0` reads it,
+`0x00529310` writes it (`__thiscall`, `ret 4`). The played character is
+`0x004EC780([0xDCBF3C])`. `0x0050FB30` takes off what a blow costs and never
+leaves less than 1 (`cmp edi, 1; cmovge`), so what kills is somebody else's
+write; a character whose life is written to 0 from outside goes on walking.
+
+Dying was watched on 2026-12-28 with one point left and a zombie: life 0, the
+room in phase `0xE` a second later ("You Are Dead"), phase `0x17` after nine
+more, and then no room at all and the title screen. Loading from there is the
+same path as after "Quit Game", and neither goes through the inventory's own
+way out.
+
+`0x004ECAB0([0xDCBF3C])` answers 1 when no living enemy (`0x004EBB90`, ids
+`0x10` to `0x6F`) shares the played character's room. The typewriter asks it
+at `0x0057ABBE` and answers with message `0x1C` instead of the save screen if
+there is one. Save anywhere does not ask.
+
+### Changing rooms
+
+`0x00552AE0([0xDCBEB8], room, entry, model, sound)` is what the scripts'
+`door` runs. It takes one door at a time: asked for a second one while the
+first is still at work, it runs into an assert (`0x00552D13` in the stack) and
+the game closes.
 
 ## Partner-half navigation (inventory phase 7)
 
@@ -1399,8 +1431,10 @@ through `item_sub` (`0x00579520`).
 
 The game's event scripts call C++ handlers through a table in `.rdata` at
 `0x00CD5C40`, twelve bytes per entry: handler, argument-format string, name.
-The names are the only symbols this binary carries. The entries that touch
-the inventory:
+The names are the only symbols this binary carries. The whole table starts at
+`0x00CD57D8` and has 314 commands; a script names one by its number from
+there, so the numbers below are 94 short of what a script holds
+(`Sub_ReadyGet` is command 116). The entries that touch the inventory:
 
 | Index | Handler | Name | What it does |
 |---|---|---|---|
@@ -1427,6 +1461,27 @@ preselects entry 4 (`0x005E2094`), and Combine's second cursor starts at slot
 The manager also holds the "partner within reach" flag at `+0x25`, tested by
 the partner-half validation (`0x005E3B9E`) and, at `0x005E299E`, by the whole
 of phase 3, which takes another path when it is set.
+
+### Using an item where one stands
+
+"Use" is decided by the room's script, not by the bag. The script manager
+`[0xDCBEBC]` keeps the script of the room at `+0x110`. `0x0057E9F0(spot,
+item)` says whether anything in it takes that item at that spot, and
+`0x0057EA30(spot, item)` (called at `0x005E352E`) starts it. Both write the
+item's id to `[0xDCBEBC]+0x5C`, where the script's own conditions read it, and
+go over the entries the script has for the spot (`0x0057FDE0` counts them,
+`0x0057FD70` hands out one).
+
+The spot is the word at `[0x0061A2B0([0xDCBF40])+0x9914]`, `-1` for none. The
+world writes it as the player walks, so it does not change while the inventory
+is open.
+
+No slot number goes along. The script takes the item away afterwards by its id
+(`item_sub`, command 63), whichever page it is on: see "Taking an item away".
+
+An event of the script is started from outside by `0x0057F7E0([0xDCBEBC],
+room, offset)`. Rooms 18 to 35 are the train a second time, and run the
+scripts of rooms 0 to 17.
 
 ## Walks of the six that needed a hook (audit of 2026-12-15)
 
