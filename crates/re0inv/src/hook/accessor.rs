@@ -287,11 +287,12 @@ fn note_partner(answered: bool) {
 
 /// What waits for a moment on the game's own thread with no lock held.
 ///
-/// An accessor is that moment: the game calls one at least once per drawn
-/// frame, and by the end of it the store's lock has been released. A redraw
-/// asked for by the polling thread happens here, and so does opening the save
-/// screen; doing either from the polling thread would be touching the game's
-/// objects while the game is using them.
+/// An accessor is that moment while the inventory is up: the game calls one
+/// at least once per drawn frame, and by the end of it the store's lock has
+/// been released. A redraw asked for by the polling thread happens here;
+/// doing it from the polling thread would be touching the game's objects
+/// while the game is using them. Out of the inventory the moment is
+/// `hook::frame`'s.
 fn on_the_games_thread() {
     // Safety: accessors are only reached through the detours over the game's
     // own functions, so this is the game's thread, and both callees check
@@ -299,8 +300,8 @@ fn on_the_games_thread() {
     unsafe {
         crate::hook::panel::redraw_if_requested();
         crate::hook::panel::tick_lines();
-        crate::feature::save_anywhere::run_if_requested();
     }
+    crate::hook::frame::stand_in();
 }
 
 /// Works out which bag was asked for, and answers with this mod's view of it.

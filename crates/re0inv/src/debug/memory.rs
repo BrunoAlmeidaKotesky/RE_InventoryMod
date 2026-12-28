@@ -46,6 +46,10 @@ pub fn read(addr: usize, out: &mut [u8]) -> bool {
     ok != 0 && got == out.len()
 }
 
+pub fn read_u8(addr: usize) -> Option<u8> {
+    read_array::<1>(addr).map(|bytes| bytes[0])
+}
+
 pub fn read_i32(addr: usize) -> Option<i32> {
     let mut buf = [0u8; 4];
     read(addr, &mut buf).then(|| i32::from_le_bytes(buf))

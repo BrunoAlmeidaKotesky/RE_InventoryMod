@@ -7,6 +7,7 @@ pub mod accessor;
 pub mod bag;
 pub mod confirm;
 pub mod detour;
+pub mod frame;
 pub mod label;
 pub mod panel;
 pub mod partner_equip;
@@ -252,6 +253,20 @@ pub unsafe fn install_all(addresses: &Addresses) -> Hooks {
         partner_equip::equip_stub as unsafe extern "C" fn() as usize,
         &COUNT_ITEM_PROLOGUE,
     );
+
+    // Runs every frame of play, and is written while there is no room to play
+    // in yet: this is a few milliseconds after the code is decrypted.
+    crate::game::play::set_addresses(addresses);
+    frame::set_continue(addresses.room_phases_run_continue);
+    let on_the_frame = hooks.detour(
+        "RoomPhases::run",
+        addresses.room_phases_run,
+        frame::frame_stub as unsafe extern "C" fn() as usize,
+        &frame::PROLOGUE,
+    );
+    if !on_the_frame {
+        frame::not_installed();
+    }
 
     // Confirming an item: the saved slot must be a head, never a filler.
     confirm::set_continue(addresses.menu_confirm_continue);

@@ -44,9 +44,11 @@ pub mod save_anywhere {
         None
     }
 
-    /// # Safety
-    /// None to uphold: this build does nothing here.
-    pub unsafe fn run_if_requested() {}
+    pub fn is_wanted() -> bool {
+        false
+    }
+
+    pub fn run_if_requested() {}
 }
 
 /// What the rest of the mod may ask about a box that was not compiled in.

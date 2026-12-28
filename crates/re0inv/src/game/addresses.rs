@@ -260,7 +260,7 @@ pub struct Addresses {
     /// The five globals the message routine `0x0054F620` consults, in its
     /// order (`0x0054F7C9` to `0x0054F89F`), before it puts a prompt on
     /// screen. Each holds an object or null; what each object is has not
-    /// been named. The fields read are listed in `feature::save_anywhere`.
+    /// been named. The fields read are listed in `game::play`.
     pub prompt_guards: [usize; 5],
     /// `void __thiscall(phases)` - runs the room manager's phases for one
     /// frame: applies the one asked for, then calls the current one. Reached
