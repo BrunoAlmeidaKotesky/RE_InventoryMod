@@ -720,7 +720,13 @@ pub fn phase() -> Option<i32> {
 
     // Three fields the state machine keeps in narrow ranges. Freed memory
     // reused by something else rarely satisfies all of them at once.
-    let slots = 0..BAG_SIZE as i32;
+    //
+    // The cursors get one step of slack past either end. A press on the first
+    // or last slot writes the step before wrapping it (`dec` at 0x005E2185,
+    // `add 2` at 0x005E22BF, `inc` at 0x005E22E9), and this is also asked from
+    // the mod's own thread, which can read the field in between. Taking that
+    // for a dead menu dropped a live one: the box closed under the player.
+    let slots = -1..=BAG_SIZE as i32 + 1;
     let live = (0..=PHASE_LAST).contains(&phase)
         && read(OFFSET_CURSOR).is_some_and(|cursor| slots.contains(&cursor))
         && read(OFFSET_PARTNER_CURSOR).is_some_and(|cursor| slots.contains(&cursor));
@@ -1050,5 +1056,25 @@ pub(crate) mod tests {
             menu.phase(phase);
             assert_eq!(screen_holds_the_window(), phase >= 2, "phase {phase}");
         }
+    }
+
+    /// Going right from the last slot writes 6 or 7 before 0, and going left
+    /// from the first writes -1 before 5. The mod's own thread can read any
+    /// of them, and none means that the menu is gone.
+    #[test]
+    fn a_cursor_on_its_way_round_does_not_lose_the_menu() {
+        let _turn = crate::store::registry::tests::serial();
+        let mut menu = FakeMenu::new();
+        menu.phase(PHASE_BROWSING);
+
+        for cursor in -1..=7 {
+            menu.cursor(cursor);
+            menu.partner_cursor(cursor);
+            assert_eq!(phase(), Some(PHASE_BROWSING), "cursor {cursor}");
+        }
+
+        menu.cursor(782_761_984);
+        assert_eq!(phase(), None);
+        assert_eq!(super::menu(), None);
     }
 }
