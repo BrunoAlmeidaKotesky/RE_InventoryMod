@@ -1425,7 +1425,10 @@ pub(crate) mod tests {
     /// What the game's `organize` (`0x004DA9D0`) leaves in the six it was
     /// handed: the two-slot items first, each followed by a filler counted 1,
     /// then the single items, and no hole between them.
-    fn game_organizes(view: *mut Bag) {
+    ///
+    /// Panics when they do not fit in six, where the game's own assertion
+    /// (`0x00401F50`) closes it.
+    pub(crate) fn game_organizes(view: *mut Bag) {
         let mut bag = unsafe { read(view) };
         let (mut pairs, mut singles) = (Vec::new(), Vec::new());
 
@@ -1438,6 +1441,7 @@ pub(crate) mod tests {
         }
 
         pairs.extend(singles);
+        assert!(pairs.len() <= BAG_SIZE, "the game closes here: {:?}", bag.items);
         pairs.resize(BAG_SIZE, Item::EMPTY);
         bag.items.copy_from_slice(&pairs);
         unsafe { write(view, &bag) };

@@ -41,6 +41,12 @@ pub struct Addresses {
     /// `0x004DB086`), each followed by `cmp eax, 2`. Only these may have the
     /// store packed to make the pair fit.
     pub two_slot_count_empty_callers: [usize; 2],
+    /// Return addresses of the other two calls to `bag_count_empty`, both in
+    /// the exchange handler: `call` at `0x005E41F7` for the bag of whoever is
+    /// played, then at `0x005E4204` for the partner's. At both, `ebx` and
+    /// `esi` still hold the ids of the items chosen on the two sides, in that
+    /// order (`0x005E4053`, `0x005E405E`).
+    pub exchange_count_empty_callers: [usize; 2],
     /// `mov [edi+0x2B8], eax` in the menu state machine: confirming an item
     /// saves the cursor for the action submenu. Six bytes, replaced whole.
     pub menu_confirm_save: usize,
@@ -313,6 +319,7 @@ const JAN_2025: Addresses = Addresses {
     two_slot_first_empty_callers: [0x004D_B56D, 0x004D_B097],
     single_first_empty_caller: 0x004D_B0C1,
     two_slot_count_empty_callers: [0x004D_B561, 0x004D_B08B],
+    exchange_count_empty_callers: [0x005E_41FC, 0x005E_4209],
     menu_confirm_save: 0x005E_382B,
     menu_confirm_continue: 0x005E_3831,
     bag_find_item: 0x004D_B130,

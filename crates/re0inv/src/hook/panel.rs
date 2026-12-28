@@ -1025,6 +1025,10 @@ pub(crate) mod tests {
         pub(crate) fn cursor(&mut self, slot: i32) {
             self.put(OFFSET_CURSOR, slot);
         }
+
+        pub(crate) fn partner_cursor(&mut self, slot: i32) {
+            self.put(OFFSET_PARTNER_CURSOR, slot);
+        }
     }
 
     impl Drop for FakeMenu {

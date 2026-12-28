@@ -414,6 +414,39 @@ impl Window {
         Some(beside & !1)
     }
 
+    /// Empties one slot in view by moving what is in it to a free slot out of
+    /// view, and says whether it could.
+    ///
+    /// Never the item in the visible slot `keep`, which the game is about to
+    /// reach for by its number, nor the equipped one, which it holds by its
+    /// number too, nor half of a pair. The last of the rest goes, to the first
+    /// free slot of the other pages, so that what is seen changes the least.
+    pub fn free_a_slot_in_view(&mut self, keep: usize) -> bool {
+        let to = (0..self.store.capacity()).find(|&index| {
+            self.visible_slot(index).is_none() && self.store.get(index).is_some_and(|item| item.is_empty())
+        });
+
+        let from = (0..BAG_SIZE)
+            .rev()
+            .filter(|&slot| slot != keep)
+            .filter_map(|slot| self.store_index(slot))
+            .filter(|&index| self.equipped != Some(index))
+            .find(|&index| {
+                self.store.get(index).is_some_and(|item| {
+                    !item.is_empty() && !is_two_slot(item.id) && item.id != SLOT_TWO_FILLER
+                })
+            });
+
+        let (Some(to), Some(from)) = (to, from) else {
+            return false;
+        };
+        let Some(item) = self.store.get(from) else {
+            return false;
+        };
+
+        self.store.set(to, item) && self.store.set(from, Item::EMPTY)
+    }
+
     /// Store index currently shown in visible slot `slot`.
     pub fn store_index(&self, slot: usize) -> Option<usize> {
         self.store_index_at(self.position, slot)
