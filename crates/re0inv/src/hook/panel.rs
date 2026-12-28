@@ -203,6 +203,17 @@ pub const PHASE_SECOND_ITEM: i32 = 11;
 /// taken for a one-frame transition once.
 const OFFSET_SCREEN: usize = 0x290;
 
+/// Waiting for the fade, and gone: what `+0x290` holds from the moment the
+/// player leaves until the next visit has been drawn once (`0x005DCD78`,
+/// `0x005E668E`).
+const SCREEN_FADING: i32 = 6;
+const SCREEN_GONE: i32 = 7;
+
+/// The two modes that open the screen to take an item instead of to show the
+/// list (`0x005E7E70`, `0x005E7E75`); see `mode_of_screen`.
+const MODE_TAKING_FIRST: i32 = 1;
+const MODE_TAKING_LAST: i32 = 2;
+
 /// Why the screen is closing, `menu+0x2AC`: 1, 2 or 3, zero otherwise. Kept in
 /// the snapshot only.
 const OFFSET_CLOSING: usize = 0x2AC;
@@ -472,7 +483,19 @@ fn page_text(position: usize, capacity: usize) -> String {
 /// the played bag goes. The screens between it and the ones that only wait for
 /// a fade put something of their own there: Examine and taking an item a
 /// picture, Files a page of names.
-fn list_has_the_middle(screen: Option<i32>) -> bool {
+///
+/// The draw that opens the screen comes first and the field that names it
+/// after: `0x005E7DF0` draws at `0x005E7E33` and writes `+0x290` at
+/// `0x005E7EA8` or `0x005E7EEC`, by what the screen was opened for. Until then
+/// the field holds what the last visit left, 7, or 0 before there was one.
+/// That draw is the only look the mod gets while an item is being taken, since
+/// the phase stays at closed all along: going by the field put the counter
+/// across the picture of every item picked up.
+fn list_has_the_middle(phase: Option<i32>, screen: Option<i32>, mode: Option<i32>) -> bool {
+    let opening = phase == Some(PHASE_CLOSED) || matches!(screen, Some(SCREEN_FADING..=SCREEN_GONE));
+    if opening {
+        return !matches!(mode, Some(MODE_TAKING_FIRST..=MODE_TAKING_LAST));
+    }
     !matches!(screen, Some(1..=5))
 }
 
@@ -487,7 +510,8 @@ fn wanted_lines(menu: usize) -> [String; 3] {
         }
     }
 
-    if !list_has_the_middle(crate::debug::memory::read_i32(menu + OFFSET_SCREEN)) {
+    let read = |offset: usize| crate::debug::memory::read_i32(menu + offset);
+    if !list_has_the_middle(read(OFFSET_PHASE), read(OFFSET_SCREEN), mode_of_screen()) {
         return lines;
     }
 
@@ -857,11 +881,16 @@ pub fn snapshot() -> Option<Snapshot> {
             byte(0x2C8)?,
         ],
         gates: [byte(0x289)?, byte(OFFSET_EXCHANGE)?],
-        mode_of_screen: manager().and_then(|m| crate::debug::memory::read_i32(m + 0x30)),
+        mode_of_screen: mode_of_screen(),
         partner_near: manager()
             .and_then(|m| crate::debug::memory::read_array::<1>(m + 0x25))
             .map(|b| b[0]),
     })
+}
+
+/// What the screen was opened for, `[inventory manager]+0x30`.
+fn mode_of_screen() -> Option<i32> {
+    crate::debug::memory::read_i32(manager()? + 0x30)
 }
 
 /// The inventory manager the script commands and the screen work on.
@@ -1148,15 +1177,44 @@ pub(crate) mod tests {
         assert!(lines.said[BAG_PAGE].is_empty(), "so coming back writes it again");
     }
 
+    const LIST: i32 = 0;
+    const OPENED_NORMALLY: Option<i32> = Some(0);
+
     #[test]
     fn the_counter_leaves_the_middle_to_the_screens_that_use_it() {
-        let (list, examine, taking, files, fading) = (0, 1, 2, 4, 6);
+        let (examine, taking, files) = (1, 2, 4);
+        let submenu = Some(6);
 
         for screen in [examine, taking, files] {
-            assert!(!list_has_the_middle(Some(screen)), "screen {screen}");
+            assert!(!list_has_the_middle(submenu, Some(screen), OPENED_NORMALLY), "screen {screen}");
         }
-        for screen in [Some(list), Some(fading), None] {
-            assert!(list_has_the_middle(screen), "screen {screen:?}");
+        for screen in [Some(LIST), Some(SCREEN_FADING), None] {
+            assert!(list_has_the_middle(submenu, screen, OPENED_NORMALLY), "screen {screen:?}");
+        }
+    }
+
+    /// The fields as the draw that opens the screen finds them: what the last
+    /// visit left, by "Exit" or by the map, and what there is before any.
+    #[test]
+    fn the_draw_that_opens_the_screen_goes_by_what_it_was_opened_for() {
+        let leftovers = [(PHASE_CLOSED, SCREEN_GONE), (3, SCREEN_GONE), (PHASE_CLOSED, LIST)];
+
+        for (phase, screen) in leftovers.map(|(phase, screen)| (Some(phase), Some(screen))) {
+            for taking in [1, 2] {
+                assert!(!list_has_the_middle(phase, screen, Some(taking)), "{phase:?} {screen:?} for {taking}");
+            }
+            for list in [Some(0), Some(3), Some(4), Some(5), Some(6), None] {
+                assert!(list_has_the_middle(phase, screen, list), "{phase:?} {screen:?} for {list:?}");
+            }
+        }
+    }
+
+    /// Making room for the item being taken leaves its picture for the list
+    /// (`0x005E1723`), and the mode stays what it was.
+    #[test]
+    fn the_counter_is_there_when_the_list_opens_over_an_item_being_taken() {
+        for phase in 1..=PHASE_LAST {
+            assert!(list_has_the_middle(Some(phase), Some(LIST), Some(1)), "phase {phase}");
         }
     }
 }

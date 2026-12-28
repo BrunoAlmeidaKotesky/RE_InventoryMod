@@ -1369,8 +1369,15 @@ two frames later the layout's own nodes have it back. A node added by hand
 does not get it back, and whoever added it has to set it again.
 
 `[menu+0x290]` tells what the middle of the screen shows: 0 the item list, 1
-Examine, 2 taking an item, 4 Files. The map is another screen: 6, then 7,
-while this one fades out.
+Examine, 2 taking an item, 4 Files. Leaving is 6 while the screen fades and 7
+from then on (`0x005DCD78`, or straight to 7 at `0x005E668E`).
+
+It cannot be trusted in the draw that opens the screen. `0x005E7DF0` draws
+first (`0x005E7E33`) and writes the field after: 2 when the manager's mode
+(`[0x00DCEBD0]+0x30`) is 1 or 2 (`0x005E7EEC`), 0 for any other
+(`0x005E7EA8`). Until then it still holds 7, or 0 before the first visit. The
+phase (`+0x294`) does not leave 0 while an item is being taken, so to whoever
+goes by it that draw is all there is to see.
 
 The labels on the screen ("Partner", "Equipped") are textures
 (`sub_text00_<lang>`), not text.
