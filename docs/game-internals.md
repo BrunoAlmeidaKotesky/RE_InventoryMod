@@ -278,7 +278,7 @@ jb   .loop
 | `0x004DBD60` | `(Bag*, int)` | search by item id |
 | `0x004DC300` | `(Bag*, record*)` | not a search: copies a 56-byte save record into the bag (six items, personal item, equipped index) |
 | `0x004DC370` | `(Bag*, record*)` | the reverse: copies the bag out into a save record |
-| `0x004DC070` | `(Bag*, int)` | find a combination partner; consults a table at `0x00CC69E0` indexed as `arg * 15 + item` |
+| `0x004DC070` | `(Bag*, id, amount)` | pours an amount of an item into the piles; see "Joining an existing pile" |
 | `0x004DB1D0` | `(Bag*)` | is there ammunition for the equipped weapon; see "Reloading" |
 | `0x004DB6B0` | `(Bag*)` | the reload itself; see "Reloading" |
 | `0x004DA9D0` | `(…, out*)` | initialises three output indices to `-1`, six loops |
@@ -973,6 +973,21 @@ answers `-1` for items that do not pile at all — and says yes when the amount
 fits. On `0xA`, `add_item` calls `0x004DC070` (`0x004DB5CE`), which walks the
 same six slots and pours the amount in.
 
+Where it pours is not only the piles. The room in a slot comes from a table at
+`0x00CC69E0`, `[kind of the new item * 15 + kind of what is in the slot]`
+(`0x004DC152`), and it has two entries for each item: its own pile and *an
+empty slot* (kind 0 of `0x004DD3D0`), both with the item's limit. No other pair
+has any, so nothing is poured into a different item. The first slot in order
+with an entry takes what fits (`0x004DC178`), and one that was empty gets the
+id written in (`0x004DC1A4`, `0x004DC209`).
+
+In the game's own bag that never matters, because `0x004DA9D0` packs the six
+after every change and an empty slot cannot come before a pile. In a page of
+the store it can: something on it was used or put down while another page was
+in view. Seen with rounds in slot 9 and slots 7 and 8 empty: the check found
+the pile, and the merge started a second one in slot 7. So a yes from the hook
+on `0x004DBC70` also moves the piles in view ahead of the empty slots in view.
+
 Neither looks past the six slots of the bag it was handed. Through the window
 that means a pile on another page is not found and the pickup starts a new
 one. `0x004DBC70` has one caller, the helper; the helper is reached from
@@ -1355,7 +1370,7 @@ Every routine found that walks the six slots, in the inventory module
 |---|---|---|
 | `0x004DB440` first_empty, `0x004DB480` count_empty | an empty slot, the number of them | hooked |
 | `0x004DB130` find_item (with `0x004DBD60`; `0x004DBDB0` is a kind check, not a walk) | an item id | hooked: the window sweeps the store |
-| `0x004DBC70` can_stack, then `0x004DC070` merge | piles with room | hooked: the window goes to the pile |
+| `0x004DBC70` can_stack, then `0x004DC070` merge | piles with room | hooked: the window goes to the pile, and the pile ahead of the empty slots |
 | `0x004DB1D0`, `0x004DB6B0` | ammunition for the equipped weapon | hooked: weapon row held, rest slid |
 | `0x005AF2C0`, `0x004DD6A0` | total count of an item (the leech charms) | hooked: out-of-view piles added |
 | `0x0057F5A0` | the partner's handgun, 3 then 4 | hooked: window moved first |

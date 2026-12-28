@@ -39,6 +39,14 @@
 //! the game's own check is asked again, until it says yes. It is then left
 //! there, because the merge that follows walks the same six slots.
 //!
+//! That merge pours into the first slot that holds the item *or is empty*
+//! (`0x004DC180` writes the id into a slot that had none). The game packs its
+//! own six after every change, so it never meets an empty one before a pile.
+//! A page of the store can have one, left by something used or put down, and
+//! the pickup then started a second pile beside the first with the window
+//! right on both. So a yes also moves the piles in view ahead of the empty
+//! slots in view.
+//!
 //! The check needs the piles in view to hold the whole amount between them.
 //! Room split across two pages is not found, and the pickup makes a new pile
 //! as before; that is the game's own rule applied to what one window shows.
@@ -64,7 +72,7 @@ use crate::game::inventory::Bag;
 use crate::store::registry;
 use crate::store::window::Window;
 
-/// Merges logged before going quiet.
+/// Changes for a merge logged before going quiet.
 const LOG_LIMIT: usize = 12;
 
 /// Where the trampoline rejoins the original, filled in at install time.
@@ -145,31 +153,62 @@ extern "C" fn can_stack(bag: usize, item_id: i32, amount: i32) -> u32 {
             return ask();
         }
 
-        let moved = match seek_pile(bag as *mut Bag, item_id, ask) {
-            Seek::InView => return true,
-            Seek::Nowhere => return false,
-            Seek::Moved => true,
-        };
+        let room = make_ready(bag as *mut Bag, item_id, ask);
 
-        let seen = MOVES.fetch_add(1, Ordering::Relaxed);
-        if seen < LOG_LIMIT {
-            log_info!("A pile of item {item_id} was out of view; the panel moved to it for {amount} more.");
-        } else if seen == LOG_LIMIT {
-            log_debug!("Out-of-view piles: logged {LOG_LIMIT}, staying quiet from here.");
+        if room.moved {
+            note(format_args!("A pile of item {item_id} was out of view; the panel moved to it for {amount} more."));
+        }
+        if room.tidied {
+            note(format_args!("The pile of item {item_id} went ahead of the empty slots, for {amount} more to join it."));
         }
 
         // The pickup screen draws the panel while this runs; what it shows
         // has just changed underneath it.
-        if crate::hook::panel::is_open() {
+        if (room.moved || room.tidied) && crate::hook::panel::is_open() {
             crate::hook::panel::request_redraw();
         }
 
-        moved
+        room.found
     });
 
     // "No room" is the conservative answer: the game goes on to look for an
     // empty slot, which is what it did before this hook existed.
     u32::from(result.unwrap_or(false))
+}
+
+/// Writes a line about a pile to the log, the first few times.
+fn note(message: std::fmt::Arguments) {
+    let seen = MOVES.fetch_add(1, Ordering::Relaxed);
+    if seen < LOG_LIMIT {
+        log_info!("{message}");
+    } else if seen == LOG_LIMIT {
+        log_debug!("Piles moved for a pickup: logged {LOG_LIMIT}, staying quiet from here.");
+    }
+}
+
+/// What there is for the merge, and what was done to the view for it.
+#[derive(Debug, PartialEq, Eq)]
+struct Room {
+    /// Piles in view now have room for the amount.
+    found: bool,
+    /// The window went to another position to show them.
+    moved: bool,
+    /// They were put ahead of the empty slots in view.
+    tidied: bool,
+}
+
+/// Finds the piles with room and leaves the six in view so that the merge
+/// that follows pours into them.
+fn make_ready(bag: *mut Bag, item_id: i32, ask: impl FnMut() -> bool) -> Room {
+    let seek = seek_pile(bag, item_id, ask);
+    let found = seek != Seek::Nowhere;
+
+    Room {
+        found,
+        moved: seek == Seek::Moved,
+        // The merge takes an empty slot if it meets one first.
+        tidied: found && piles_first(bag, item_id),
+    }
 }
 
 /// Where a pile with room turned up.
@@ -210,6 +249,16 @@ fn seek_pile(bag: *mut Bag, item_id: i32, mut ask: impl FnMut() -> bool) -> Seek
         Some(_) => Seek::Moved,
         None => Seek::Nowhere,
     }
+}
+
+/// Makes sure the merge meets the piles in view before any empty slot in view,
+/// and says whether something had to move for it.
+fn piles_first(bag: *const Bag, item_id: i32) -> bool {
+    let tidy = |window: &mut Window| window.piles_before_holes(item_id);
+
+    registry::with_view(bag, tidy)
+        .or_else(|| crate::feature::item_box::with_window(bag, tidy))
+        .unwrap_or(false)
 }
 
 /// Whether the store behind `bag` holds this item in a slot the game cannot
@@ -314,6 +363,83 @@ mod tests {
         assert_eq!(seek, Seek::Nowhere);
         assert_eq!(asked, 1 + 4);
         assert_eq!(registry::with_view(view, |window| window.position()), Some(0));
+    }
+
+    /// The merge, as `0x004DC070` reads: into the first of the six that holds
+    /// the item or holds nothing, whichever comes first.
+    fn game_merges(view: *mut Bag, item_id: i32, mut amount: i32) {
+        let mut bag = unsafe { view.read_volatile() };
+        for item in bag.items.iter_mut().filter(|item| item.is_empty() || item.id == item_id) {
+            let poured = amount.min(PILE_LIMIT - item.count);
+            *item = Item { id: item_id, count: item.count + poured };
+            amount -= poured;
+            if amount == 0 {
+                break;
+            }
+        }
+        unsafe { view.write_volatile(bag) };
+        assert_eq!(amount, 0, "the check said it fits");
+    }
+
+    /// Everything of an item in the store, slot by slot.
+    fn piles(view: *mut Bag, item_id: i32) -> Vec<(usize, i32)> {
+        registry::with_view(view, |window| {
+            let store = window.store().as_slice().iter().enumerate();
+            store.filter(|(_, item)| item.id == item_id).map(|(index, item)| (index, item.count)).collect()
+        })
+        .unwrap()
+    }
+
+    /// What the game does with a yes, from where the window was at the start.
+    fn picks_up(view: *mut Bag, position: usize, amount: i32) -> Room {
+        registry::with_view(view, |window| window.set_position(position));
+        let room = make_ready(view, ROUNDS, || game_check(view, ROUNDS, amount));
+        assert!(room.found);
+        game_merges(view, ROUNDS, amount);
+        room
+    }
+
+    /// Seen in the game: ten rounds in slot nine, slots seven and eight used
+    /// up, and what was picked up started a pile of its own in slot seven.
+    #[test]
+    fn what_is_picked_up_joins_a_pile_that_lies_behind_an_empty_slot() {
+        let _turn = serial();
+
+        for (position, moved) in [(0, true), (4, false), (6, false)] {
+            let view = pile_on_the_second_page();
+            let room = picks_up(view, position, 15);
+            assert_eq!((room.moved, room.tidied), (moved, true), "from position {position}");
+
+            // One pile of all there is, in the slot that used to be empty.
+            assert_eq!(piles(view, ROUNDS), [(6, 25)], "from position {position}");
+        }
+    }
+
+    /// Room for the amount only in two piles together: both come first.
+    #[test]
+    fn what_is_picked_up_fills_every_pile_before_an_empty_slot() {
+        let _turn = serial();
+        let view = pile_on_the_second_page();
+        registry::with_view(view, |window| {
+            window.store_mut().set(8, Item { id: ROUNDS, count: 28 });
+            window.store_mut().set(11, Item { id: ROUNDS, count: 10 });
+        });
+
+        assert!(!picks_up(view, 6, 12).moved);
+        assert_eq!(piles(view, ROUNDS), [(6, 30), (7, 20)]);
+    }
+
+    /// No room in the piles: the game starts a new one wherever it likes, and
+    /// nothing was moved for a merge that does not come.
+    #[test]
+    fn a_pile_without_room_is_left_behind_its_empty_slot() {
+        let _turn = serial();
+        let view = pile_on_the_second_page();
+        registry::with_view(view, |window| window.set_position(6));
+
+        let room = make_ready(view, ROUNDS, || game_check(view, ROUNDS, 25));
+        assert_eq!(room, Room { found: false, moved: false, tidied: false });
+        assert_eq!(piles(view, ROUNDS), [(8, 10)]);
     }
 
     #[test]

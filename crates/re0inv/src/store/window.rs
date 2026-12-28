@@ -447,6 +447,46 @@ impl Window {
         self.store.set(to, item) && self.store.set(from, Item::EMPTY)
     }
 
+    /// Moves the piles of an item ahead of the empty slots among the six in
+    /// view, and says whether any moved.
+    ///
+    /// The game tops piles up by walking the six and pouring into the first
+    /// slot that holds the item or holds nothing (`0x004DC070`). Its own bag
+    /// is packed after every change, so there a pile always comes first. A
+    /// page of the store can have an empty slot ahead of the pile, and that
+    /// slot would take everything the pile had room for.
+    ///
+    /// Only an item that piles belongs here: those all take a single slot.
+    pub fn piles_before_holes(&mut self, id: i32) -> bool {
+        let mut moved = false;
+
+        for slot in 0..BAG_SIZE {
+            let Some(from) = self.store_index(slot) else {
+                continue;
+            };
+            let Some(pile) = self.store.get(from).filter(|item| item.id == id && !item.is_empty()) else {
+                continue;
+            };
+            let Some(to) = self
+                .first_visible_empty()
+                .filter(|&hole| hole < slot)
+                .and_then(|hole| self.store_index(hole))
+            else {
+                continue;
+            };
+
+            self.store.set(to, pile);
+            self.store.set(from, Item::EMPTY);
+            // Molotov cocktails pile up and can be in hand.
+            if self.equipped == Some(from) {
+                self.equipped = Some(to);
+            }
+            moved = true;
+        }
+
+        moved
+    }
+
     /// Store index currently shown in visible slot `slot`.
     pub fn store_index(&self, slot: usize) -> Option<usize> {
         self.store_index_at(self.position, slot)
@@ -706,6 +746,69 @@ mod tests {
         // A larger setting than the record simply grows.
         let grown = Window::with_items(12, &record[..8], 0);
         assert_eq!(grown.store().capacity(), 12);
+    }
+
+    #[test]
+    fn piles_go_ahead_of_the_empty_slots_in_view() {
+        const PILE: i32 = 32;
+        const HALF: i32 = SLOT_TWO_FILLER;
+
+        for (before, after) in [
+            // One pile, two empty slots ahead of it.
+            ([1, 0, 0, PILE, 3, 0], [1, PILE, 0, 0, 3, 0]),
+            // Past a pair, which stays where it is.
+            ([0, 1, SHOTGUN, HALF, PILE, PILE], [PILE, 1, SHOTGUN, HALF, PILE, 0]),
+            // The slot the first one leaves is the next one's.
+            ([0, PILE, PILE, 1, PILE, 2], [PILE, PILE, PILE, 1, 0, 2]),
+            // The first is already ahead and the second is not.
+            ([PILE, 0, PILE, 1, 2, 3], [PILE, PILE, 0, 1, 2, 3]),
+        ] {
+            let mut window = window_of(&before);
+            assert!(window.piles_before_holes(PILE), "{before:?}");
+            assert_eq!(ids(&window), after, "{before:?}");
+            assert!(!window.piles_before_holes(PILE), "{before:?} a second time");
+        }
+    }
+
+    #[test]
+    fn piles_ahead_of_every_empty_slot_stay_where_they_are() {
+        for ids_before in [[1, 32, 0, 0, 0, 0], [1, 2, 3, 4, 5, 32], [1, 0, 2, 0, 3, 0], [0; 6]] {
+            let mut window = window_of(&ids_before);
+            assert!(!window.piles_before_holes(32));
+            assert_eq!(ids(&window), ids_before);
+        }
+    }
+
+    /// What is out of view is none of the merge's business: neither an empty
+    /// slot there is used, nor a pile there moved.
+    #[test]
+    fn only_the_six_in_view_change_places() {
+        let before = [0, 32, 1, 2, 0, 32, 3, 4, 5, 6, 0, 32];
+        let mut window = window_of(&before);
+        window.set_position(4);
+
+        assert!(window.piles_before_holes(32));
+        assert_eq!(ids(&window), [0, 32, 1, 2, 32, 0, 3, 4, 5, 6, 0, 32]);
+    }
+
+    /// The pile keeps its count, and stays in hand if it was: Molotov
+    /// cocktails are a pile and a weapon.
+    #[test]
+    fn a_pile_in_hand_stays_in_hand_when_it_moves_up() {
+        const MOLOTOV: i32 = 14;
+        let mut window = window_of(&[1, 0, 2, 3, 0, 0]);
+        window.store_mut().set(4, Item { id: MOLOTOV, count: 7 });
+        window.adopt_equipped(4);
+
+        assert!(window.piles_before_holes(MOLOTOV));
+        assert_eq!(window.store().get(1), Some(Item { id: MOLOTOV, count: 7 }));
+        assert_eq!(window.equipped(), Some(1));
+
+        // Something else in hand is not touched by it.
+        let mut window = window_of(&[1, 0, 2, MOLOTOV, 0, 0]);
+        window.adopt_equipped(2);
+        assert!(window.piles_before_holes(MOLOTOV));
+        assert_eq!(window.equipped(), Some(2));
     }
 
     #[test]
