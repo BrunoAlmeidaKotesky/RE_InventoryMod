@@ -103,6 +103,11 @@ $variants = @(
     }
 )
 
+# Panic messages and debug info name every source file by its full path, and
+# with it the account of whoever built the package. These go on top of the
+# flags in .cargo\config.toml; RUSTFLAGS would replace those.
+$plainPaths = "target.$Target.rustflags=['--remap-path-prefix=$($env:USERPROFILE)=~', '--remap-path-prefix=$repo=.']"
+
 $iniTemplate = Get-Content (Join-Path $repo 're0inv.ini') -Raw
 $loader = Get-AsiLoader
 
@@ -111,7 +116,7 @@ foreach ($variant in $variants) {
     Write-Host "Building $name ($($variant.Features))..." -ForegroundColor Cyan
 
     & cargo $Toolchain build -q --release --target $Target -p re0inv `
-        --no-default-features --features $variant.Features
+        --no-default-features --features $variant.Features --config $plainPaths
     if ($LASTEXITCODE -ne 0) { throw "$name build failed (exit $LASTEXITCODE)" }
 
     $stage = Join-Path $dist $name
