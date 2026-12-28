@@ -23,12 +23,20 @@
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File tools\release.ps1
 #
+# Packages to try out, before there is a new version number, go elsewhere: what
+# is in dist\ under a published number should be what was published.
+#   powershell -ExecutionPolicy Bypass -File tools\release.ps1 -Out target\dev
+#
 # Then, to publish (asks nothing, uploads dist\*.zip to a tagged release):
 #   gh release create v<version> dist\*.zip --title "..." --notes-file <notes>
 
 param(
     [string]$Target = 'i686-pc-windows-gnu',
-    [string]$Toolchain = '+stable-i686-pc-windows-gnu'
+    [string]$Toolchain = '+stable-i686-pc-windows-gnu',
+
+    # Only dist is emptied first. Anywhere else, files are written over.
+    [ValidatePattern('^(dist|target\\\w[\w-]*)$')]
+    [string]$Out = 'dist'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -48,9 +56,9 @@ Set-Location $repo
 
 $version = (Select-String -Path 'crates\re0inv\Cargo.toml' -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
 
-$dist = Join-Path $repo 'dist'
-if (Test-Path $dist) { Remove-Item $dist -Recurse -Force }
-New-Item -ItemType Directory -Path $dist | Out-Null
+$dist = Join-Path $repo $Out
+if ($Out -eq 'dist' -and (Test-Path $dist)) { Remove-Item $dist -Recurse -Force }
+New-Item -ItemType Directory -Path $dist -Force | Out-Null
 
 $variants = @(
     @{
@@ -245,7 +253,7 @@ Configuracoes em re0inv.ini. Mod=0 desativa sem desinstalar.
     Set-Content (Join-Path $stage 'README.txt') -Value $readme -Encoding utf8
 
     $zip = Join-Path $dist "$name-v$version.zip"
-    Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
+    Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -Force
     Write-Host ("Packaged {0} ({1:N0} bytes)" -f $zip, (Get-Item $zip).Length) -ForegroundColor Green
 }
 
