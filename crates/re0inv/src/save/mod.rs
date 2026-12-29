@@ -30,10 +30,13 @@
 //! Saving is answered on the spot: the stores hold what the player has, and the
 //! file can be written there and then.
 //!
-//! Loading cannot be. The game copies the slot into its own state *after* this
-//! point, and that copy is what tells the store its contents changed. So the
-//! load only stages what it read; `store::registry` applies it on the far side
-//! of the reseed that copy causes.
+//! Loading cannot be, quite. The game copies the slot into its own state right
+//! *after* this point, in the same routine: flags, objects in the world, and
+//! the two bags (`0x004DDCE0`, called at `0x00612861`). So the load only
+//! stages what it read, and `store::registry` applies it when the bag is first
+//! asked for. What can be decided on the spot is whether the record belongs
+//! to the save at all, because the slot about to be copied is already in
+//! memory: see `reconcile`.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -42,14 +45,16 @@ use std::time::{Duration, Instant};
 
 use crate::core::logging::{log_debug, log_info, log_warn};
 use crate::game::addresses::Addresses;
-use crate::game::inventory::Item;
+use crate::game::inventory::{Item, BAG_SIZE};
 use crate::hook::patch::Patch;
 use crate::store::registry::{self, Restore};
 
 pub mod backup;
 pub mod file;
+mod reconcile;
 
 use file::{SaveFile, SlotData, StoreData};
+use reconcile::Fit;
 
 /// Highest save slot the game has.
 const SAVE_SLOTS: u32 = 20;
@@ -70,6 +75,11 @@ const FILE_IMAGE: usize = 0x23_A7C8;
 const SLOT_BYTES: usize = 0x1_C850;
 /// The byte in a slot that labels it in the save list.
 const SLOT_LABEL: usize = 4;
+/// The two bags in a slot, each six items, the personal item and the equipped
+/// index, copied from here into the bag at that offset of the game's object
+/// (`lea eax, [edi+0x1C854]` at `0x00612858`, over a slot at `+0xC8`; the
+/// second is `0x3C` bytes further on, `0x004DDCF1`).
+const SLOT_BAGS: [(u32, usize); 2] = [(0x20, 0x1_C78C), (0x60, 0x1_C7C8)];
 
 static SAVE_CONTINUE: AtomicUsize = AtomicUsize::new(0);
 static LOAD_CONTINUE: AtomicUsize = AtomicUsize::new(0);
@@ -77,6 +87,11 @@ static NEW_GAME: AtomicUsize = AtomicUsize::new(0);
 
 /// Where the side file lives, decided once at startup.
 static PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// What the box of the game being played holds, while there is no box to hold
+/// it: the feature is switched off, or not in this build. `None` until a load
+/// or a new game says.
+static BOX_SET_ASIDE: Mutex<Option<Vec<Item>>> = Mutex::new(None);
 
 // --- Telling the player's save from the game's own housekeeping ---
 //
@@ -383,12 +398,17 @@ extern "C" fn on_save(slot: u32) {
         // recording the resulting nothing would erase what a previous session
         // stored — turning a feature off must not cost the player its
         // contents. The same goes for the stores if none are registered.
+        //
+        // The box carried is the one of the game being played, which is not
+        // always the one last saved in this slot.
         let previous = current.get(slot as u8);
 
         let box_items = if crate::feature::item_box::exists() {
             crate::feature::item_box::contents()
         } else {
-            previous.map(|p| p.box_items.clone()).unwrap_or_default()
+            box_set_aside()
+                .or_else(|| previous.map(|p| p.box_items.clone()))
+                .unwrap_or_default()
         };
 
         let stores = if stores.is_empty() {
@@ -449,7 +469,6 @@ fn ids(items: &[Item]) -> String {
 extern "C" fn on_load(slot: u32) {
     let _ = std::panic::catch_unwind(|| {
         registry::discard_staged();
-        discard_staged_box();
 
         // The menu object of the session being replaced is freed with it. A
         // redraw against its old address is what closed the game on every
@@ -464,9 +483,11 @@ extern "C" fn on_load(slot: u32) {
         registry::forget_all();
 
         // Whatever the box held belongs to the session being replaced too. If
-        // this save has box contents recorded, they arrive through the staging
-        // below; if not, empty is the honest answer.
+        // this save has box contents recorded, they are put in below; if not,
+        // empty is the honest answer.
         crate::feature::item_box::set_contents(Vec::new());
+        set_box_aside(Vec::new());
+        crate::feature::recovery::forget();
 
         if slot >= SAVE_SLOTS {
             return;
@@ -530,92 +551,116 @@ extern "C" fn on_load(slot: u32) {
             );
         }
 
-        let restores: Vec<Restore> = data
-            .stores
-            .into_iter()
-            .map(|store| Restore {
-                offset: store.offset as usize,
-                position: store.position as usize,
-                items: store.items,
-            })
-            .collect();
+        registry::stage(fit_to_the_save(data.stores, |offset| saved_six(slot, offset)));
 
-        registry::stage(restores);
-        stage_box(data.box_items);
+        // The box has no counterpart in the save to be checked against. It
+        // used to wait for a bag to match and was thrown away when none did,
+        // which cost players everything they had stored. It is this slot's
+        // box; at worst it is an older one, and that is the cheaper mistake.
+        if !data.box_items.is_empty() {
+            if !crate::feature::item_box::exists() {
+                log_info!(
+                    "There is no item box in this session. What this save has in it, {} item(s), \
+                     stays in the file beside it.",
+                    occupied(&data.box_items)
+                );
+                set_box_aside(data.box_items);
+                return;
+            }
+            crate::feature::item_box::set_contents(data.box_items);
+        }
     });
 }
 
-// --- The box's contents wait for the bags to vouch for the file ---
+/// The box of the game being played, when there is no box to ask.
+pub fn box_set_aside() -> Option<Vec<Item>> {
+    BOX_SET_ASIDE.lock().ok()?.clone()
+}
 
-/// Box contents read from the side file, waiting for confirmation.
+pub(crate) fn set_box_aside(items: Vec<Item>) {
+    if let Ok(mut aside) = BOX_SET_ASIDE.lock() {
+        *aside = Some(items);
+    }
+}
+
+/// Every lock taken in here while the game waits, as the hang watchdog
+/// reports it.
+pub fn lock_states() -> Vec<(&'static str, &'static str)> {
+    vec![("box set aside", crate::debug::hang::describe_lock(&BOX_SET_ASIDE))]
+}
+
+/// The six slots of one bag in the save about to be loaded, straight from the
+/// manager's image of the file.
+fn saved_six(slot: u32, offset: u32) -> Option<[Item; BAG_SIZE]> {
+    let manager = SAVE_MANAGER.load(Ordering::Relaxed);
+    let (_, bag) = SLOT_BAGS.iter().find(|(at, _)| *at == offset)?;
+    if manager == 0 {
+        return None;
+    }
+
+    let at = manager + FILE_IMAGE + slot as usize * SLOT_BYTES + bag;
+    let bytes = crate::debug::memory::read_array::<{ BAG_SIZE * 8 }>(at)?;
+    let field = |index: usize| i32::from_le_bytes([bytes[index], bytes[index + 1], bytes[index + 2], bytes[index + 3]]);
+
+    Some(std::array::from_fn(|item| Item {
+        id: field(item * 8),
+        count: field(item * 8 + 4),
+    }))
+}
+
+/// Turns a slot's records into what the registry should put back, given the
+/// six the save itself holds for each bag.
 ///
-/// The bags can be verified: the game restores their six visible slots, and
-/// the side record carries the same six for comparison. The box has no
-/// counterpart inside the game, so on its own a record could be from any
-/// session — a save rolled back from a backup, a slot overwritten with the mod
-/// removed. It is trusted exactly as far as the bags are: only once a bag
-/// restore has matched the loaded save do these reach the box.
-static STAGED_BOX: Mutex<Option<(Vec<Item>, Instant)>> = Mutex::new(None);
+/// A file can hold two records for one bag; the one that fits the save is
+/// used, and the other is dropped. Without the save to compare with, every
+/// record is staged as it is and the registry compares them with the bags
+/// once the game has filled them in.
+fn fit_to_the_save(stores: Vec<StoreData>, saved: impl Fn(u32) -> Option<[Item; BAG_SIZE]>) -> Vec<Restore> {
+    let mut restores: Vec<Restore> = Vec::new();
+    // Bags already settled by a record that fits exactly.
+    let mut settled: Vec<usize> = Vec::new();
 
-/// How long the box waits for a bag to vouch, counted from the load. The
-/// played character's bag is asked for within moments of it, and that is the
-/// bag that vouches; the registry's own records may wait longer, for a bag
-/// nobody is asking about.
-const BOX_LIFETIME: Duration = Duration::from_secs(60);
+    for store in stores {
+        let offset = store.offset as usize;
+        let position = store.position as usize;
 
-fn stage_box(items: Vec<Item>) {
-    if items.is_empty() {
-        return;
-    }
+        let Some(six) = saved(store.offset) else {
+            restores.push(Restore { offset, position, items: store.items });
+            continue;
+        };
 
-    if let Ok(mut staged) = STAGED_BOX.lock() {
-        *staged = Some((items, Instant::now()));
-    }
-}
-
-fn discard_staged_box() {
-    if let Ok(mut staged) = STAGED_BOX.lock() {
-        *staged = None;
-    }
-}
-
-/// The state of this module's locks, for the hang report.
-pub fn lock_states() -> [(&'static str, &'static str); 1] {
-    [("staged box", crate::debug::hang::describe_lock(&STAGED_BOX))]
-}
-
-/// Applies the staged box contents once the bags have vouched for the file.
-///
-/// Polled from the input thread. Doing nothing is the common case and costs a
-/// lock on a `None`.
-pub fn settle() {
-    let Ok(mut staged) = STAGED_BOX.lock() else {
-        return;
-    };
-
-    let Some((_, since)) = staged.as_ref() else {
-        return;
-    };
-
-    if since.elapsed() > BOX_LIFETIME {
-        if let Some((items, _)) = staged.take() {
-            log_warn!(
-                "No bag matched the loaded save, so the {} item(s) recorded for the box \
-                 were not restored.",
-                items.len()
-            );
+        if settled.contains(&offset) {
+            continue;
         }
-        return;
+
+        match reconcile::fit(&store.items, position, &six) {
+            Fit::Exact(position) => {
+                restores.retain(|restore| restore.offset != offset);
+                restores.push(Restore { offset, position, items: store.items });
+                settled.push(offset);
+            }
+            Fit::Mended { items, position } => {
+                log_warn!(
+                    "Bag +0x{offset:02X}: the save has [{}] and the record beside it [{}]. \
+                     Put together, keeping what either holds: [{}].",
+                    ids(&six),
+                    ids(&store.items),
+                    ids(&items)
+                );
+                if restores.iter().all(|restore| restore.offset != offset) {
+                    restores.push(Restore { offset, position, items });
+                }
+            }
+            Fit::Foreign => log_warn!(
+                "Bag +0x{offset:02X}: the save has [{}] and the record beside it [{}]. \
+                 That record is of another save; it is left alone.",
+                ids(&six),
+                ids(&store.items)
+            ),
+        }
     }
 
-    if !registry::restore_matched() {
-        return;
-    }
-
-    if let Some((items, _)) = staged.take() {
-        log_info!("The box's {} item(s) restored from the side file.", occupied(&items));
-        crate::feature::item_box::set_contents(items);
-    }
+    restores
 }
 
 /// Notes the label of the slot being loaded, read from the manager's image
@@ -636,10 +681,11 @@ extern "C" fn on_new_game() {
     let _ = std::panic::catch_unwind(|| {
         crate::feature::save_anywhere::forget_label();
         registry::discard_staged();
-        discard_staged_box();
         crate::hook::panel::forget_menu();
         registry::forget_all();
         crate::feature::item_box::set_contents(Vec::new());
+        set_box_aside(Vec::new());
+        crate::feature::recovery::forget();
         log_info!("New game: the box and the extra slots start empty.");
     });
 }
@@ -742,5 +788,245 @@ mod tests {
         }));
 
         assert_eq!(note_call(&run, 5), (false, 1));
+    }
+
+    // --- A save and a load, from end to end ---
+    //
+    // The two handlers as the game calls them, with a block of memory playing
+    // the save manager and these helpers playing the copies the game makes
+    // right after: its own bags into the slot, and the slot into its bags.
+
+    use crate::game::inventory::{Bag, SLOT_TWO_FILLER};
+    use crate::store::registry::tests::{fresh_owner, game_writes, serial, view_of, FIRST, SECOND};
+
+    const SLOT: u32 = 7;
+    const HOOKSHOT: i32 = 104;
+
+    struct Game {
+        owner: usize,
+        manager: Vec<u8>,
+        folder: PathBuf,
+    }
+
+    impl Game {
+        fn new(name: &str) -> Game {
+            let folder = std::env::temp_dir().join(format!("re0inv-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&folder).unwrap();
+            *PATH.lock().unwrap() = Some(folder.join("re0inv_saves.bin"));
+
+            let manager = vec![0u8; FILE_IMAGE + SAVE_SLOTS as usize * SLOT_BYTES];
+            SAVE_MANAGER.store(manager.as_ptr() as usize, Ordering::Relaxed);
+
+            Game { owner: fresh_owner(), manager, folder }
+        }
+
+        fn bag_in_slot(offset: usize) -> usize {
+            let (_, bag) = SLOT_BAGS.iter().find(|(at, _)| *at as usize == offset).unwrap();
+            FILE_IMAGE + SLOT as usize * SLOT_BYTES + bag
+        }
+
+        /// The six in the save, as the file has them.
+        fn put_in_slot(&mut self, offset: usize, six: &[Item; BAG_SIZE]) {
+            let at = Self::bag_in_slot(offset);
+            for (index, item) in six.iter().enumerate() {
+                self.manager[at + index * 8..][..4].copy_from_slice(&item.id.to_le_bytes());
+                self.manager[at + index * 8 + 4..][..4].copy_from_slice(&item.count.to_le_bytes());
+            }
+        }
+
+        fn saves(&mut self) {
+            on_save(SLOT);
+            for offset in [FIRST, SECOND] {
+                let own = unsafe { ((self.owner + offset) as *const Bag).read_volatile() };
+                self.put_in_slot(offset, &own.items);
+            }
+        }
+
+        fn loads(&mut self) {
+            on_load(SLOT);
+            for offset in [FIRST, SECOND] {
+                let six = saved_six(SLOT, offset as u32).unwrap();
+                let own = (self.owner + offset) as *mut Bag;
+                unsafe {
+                    let mut bag = own.read_volatile();
+                    bag.items = six;
+                    own.write_volatile(bag);
+                }
+            }
+        }
+
+        fn carries(&self, offset: usize) -> Vec<i32> {
+            let view = view_of(self.owner, offset);
+            registry::with_view(view, |window| window.store().as_slice().iter().map(|item| item.id).collect())
+                .unwrap_or_default()
+        }
+    }
+
+    impl Drop for Game {
+        fn drop(&mut self) {
+            SAVE_MANAGER.store(0, Ordering::Relaxed);
+            *PATH.lock().unwrap() = None;
+            let _ = std::fs::remove_dir_all(&self.folder);
+        }
+    }
+
+    fn six(ids: [i32; BAG_SIZE]) -> [Item; BAG_SIZE] {
+        ids.map(|id| if id == 0 { Item::EMPTY } else { Item { id, count: 1 } })
+    }
+
+    #[test]
+    fn the_saved_six_are_read_where_the_game_copies_them_from() {
+        let _turn = serial();
+        let mut game = Game::new("slot");
+
+        game.put_in_slot(FIRST, &six([1, 2, 3, 4, 5, 6]));
+        game.put_in_slot(SECOND, &six([7, 0, 0, 0, 0, 8]));
+
+        assert_eq!(saved_six(SLOT, 0x20), Some(six([1, 2, 3, 4, 5, 6])));
+        assert_eq!(saved_six(SLOT, 0x60), Some(six([7, 0, 0, 0, 0, 8])));
+        assert_eq!(saved_six(SLOT, 0x40), None);
+    }
+
+    /// The game goes on writing into the six it was handed after the last
+    /// time it asks for them, and is told to save right then.
+    #[test]
+    fn everything_comes_back_from_a_save_made_after_a_late_change() {
+        let _turn = serial();
+        let mut game = Game::new("late");
+
+        game_writes(game.owner, FIRST, &[3, 40, 41, 42, 43, 44]);
+        game_writes(game.owner, SECOND, &[4, 50, 0, 0, 0, 0]);
+        view_of(game.owner, SECOND);
+        registry::with_view(view_of(game.owner, FIRST), |window| {
+            window.store_mut().set(6, Item { id: HOOKSHOT, count: 1 });
+            window.store_mut().set(7, Item::filler());
+            window.store_mut().set(8, Item { id: 65, count: 1 });
+        });
+
+        let view = view_of(game.owner, FIRST);
+        unsafe {
+            let mut bag = view.read_volatile();
+            bag.items = six([3, 41, 40, 42, 43, 0]);
+            view.write_volatile(bag);
+        }
+
+        game.saves();
+        game.loads();
+
+        assert_eq!(game.carries(FIRST)[..9], [3, 41, 40, 42, 43, 0, HOOKSHOT, SLOT_TWO_FILLER, 65]);
+        assert_eq!(game.carries(SECOND)[..2], [4, 50]);
+    }
+
+    /// A save made by 1.5.0 in that same moment: the file beside it describes
+    /// the six from after, the save has the ones from before. Loading it with
+    /// this version has to bring back what loading it with that one lost.
+    #[test]
+    fn a_save_an_older_version_left_apart_from_its_record_loses_nothing() {
+        let _turn = serial();
+        let mut game = Game::new("apart");
+        #[cfg(feature = "itembox")]
+        crate::feature::item_box::enable(24);
+
+        let mut items = six([HOOKSHOT, SLOT_TWO_FILLER, 3, 40, 0, 0]).to_vec();
+        items.extend(six([41, 42, 65, 0, 0, 0]));
+        let mut file = SaveFile::default();
+        file.put(SlotData {
+            slot: SLOT as u8,
+            box_items: six([6, SLOT_TWO_FILLER, 45, 0, 0, 0]).to_vec(),
+            stores: vec![StoreData { offset: 0x20, position: 0, items }],
+        });
+        write_file(&file);
+
+        game.put_in_slot(FIRST, &six([3, 40, HOOKSHOT, SLOT_TWO_FILLER, 0, 0]));
+        game.loads();
+
+        let back = game.carries(FIRST);
+        assert_eq!(back[..6], [3, 40, HOOKSHOT, SLOT_TWO_FILLER, 0, 0]);
+        for id in [41, 42, 65] {
+            assert!(back.contains(&id), "{id} did not come back: {back:?}");
+        }
+        assert_eq!(back.iter().filter(|&&id| id == HOOKSHOT).count(), 1);
+
+        #[cfg(feature = "itembox")]
+        assert!(crate::feature::item_box::contents().iter().any(|item| item.id == 45));
+    }
+
+    /// The slot was written over without the mod. What the record says about
+    /// the bags no longer holds, and the box is still the player's box.
+    #[test]
+    fn a_record_of_another_save_changes_no_bag_and_keeps_the_box() {
+        let _turn = serial();
+        let mut game = Game::new("other");
+        #[cfg(feature = "itembox")]
+        crate::feature::item_box::enable(24);
+
+        let mut items = six([1, 2, 3, 4, 40, 41]).to_vec();
+        items.extend(six([42, 0, 0, 0, 0, 0]));
+        let mut file = SaveFile::default();
+        file.put(SlotData {
+            slot: SLOT as u8,
+            box_items: six([45, 0, 0, 0, 0, 0]).to_vec(),
+            stores: vec![StoreData { offset: 0x20, position: 0, items }],
+        });
+        write_file(&file);
+
+        game.put_in_slot(FIRST, &six([14, 15, 16, 17, 18, 19]));
+        game.loads();
+
+        let bag = game.carries(FIRST);
+        assert_eq!(bag[..6], [14, 15, 16, 17, 18, 19]);
+        assert!(bag[6..].iter().all(|&id| id == 0), "{bag:?}");
+
+        #[cfg(feature = "itembox")]
+        assert!(crate::feature::item_box::contents().iter().any(|item| item.id == 45));
+    }
+
+    /// The box is switched off, or this build has none. What the game being
+    /// played has in it goes with that game into whichever slot it is saved,
+    /// not with whatever was saved there before.
+    #[test]
+    fn a_box_that_is_switched_off_follows_the_game_into_another_slot() {
+        const OTHER: u32 = 3;
+
+        let _turn = serial();
+        let mut game = Game::new("aside");
+        crate::feature::item_box::switch_off();
+
+        let boxed = |id: i32| six([id, 0, 0, 0, 0, 0]).to_vec();
+        let mut file = SaveFile::default();
+        for (slot, id) in [(SLOT, 45), (OTHER, 46)] {
+            file.put(SlotData { slot: slot as u8, box_items: boxed(id), stores: Vec::new() });
+        }
+        write_file(&file);
+        let in_the_box_of = |slot: u32| read_file().get(slot as u8).map(|data| data.box_items.clone());
+
+        game.loads();
+        on_save(OTHER);
+        assert_eq!(in_the_box_of(OTHER), Some(boxed(45)));
+        assert_eq!(in_the_box_of(SLOT), Some(boxed(45)));
+
+        // A new game over an old save has a box with nothing in it.
+        on_new_game();
+        on_save(OTHER);
+        assert_eq!(in_the_box_of(OTHER), Some(Vec::new()));
+        assert_eq!(in_the_box_of(SLOT), Some(boxed(45)));
+    }
+
+    /// Two records for one bag, from versions that could write that. The one
+    /// that is this save's is used wherever it stands in the file.
+    #[test]
+    fn of_two_records_for_a_bag_the_one_that_fits_is_used() {
+        let near = StoreData { offset: 0x20, position: 0, items: six([1, 2, 3, 4, 5, 60]).to_vec() };
+        let exact = StoreData { offset: 0x20, position: 0, items: six([1, 2, 3, 4, 5, 6]).to_vec() };
+        let saved = |_: u32| Some(six([1, 2, 3, 4, 5, 6]));
+
+        for order in [vec![near.clone(), exact.clone()], vec![exact.clone(), near.clone()]] {
+            let restores = fit_to_the_save(order, saved);
+            assert_eq!(restores.len(), 1);
+            assert_eq!(restores[0].items, exact.items);
+        }
+
+        // Nothing to compare with: both wait for the bag itself.
+        assert_eq!(fit_to_the_save(vec![near, exact], |_| None).len(), 2);
     }
 }

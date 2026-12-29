@@ -120,6 +120,9 @@ impl Menu {
 
         install_partner_check(addresses, &mut patches);
 
+        // Safety: passed on from the caller.
+        unsafe { crate::feature::box_nav::install(addresses, &mut patches) };
+
         log_info!("Inventory screen: {} patch(es) applied.", patches.len());
 
         Menu { patches }

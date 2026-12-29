@@ -6,11 +6,20 @@
 pub mod accessor;
 pub mod bag;
 pub mod confirm;
+pub mod cursor;
 pub mod detour;
+pub mod edge;
+pub mod frame;
+pub mod label;
 pub mod panel;
+pub mod partner_equip;
 pub mod patch;
+pub mod reload;
 pub mod search;
 pub mod stack;
+pub mod step;
+pub mod tally;
+pub mod tidy;
 
 use std::sync::Mutex;
 
@@ -135,6 +144,8 @@ pub unsafe fn install_all(addresses: &Addresses) -> Hooks {
 
     panel::set_continue(addresses.draw_panels_continue);
     panel::set_draw(addresses.draw_panels);
+    panel::set_widget_visibility(addresses.widget_set_visible);
+    label::set_addresses(addresses.gui_text_factory, addresses.gui_text_vtable);
     hooks.detour(
         "Menu::draw_panels",
         addresses.draw_panels,
@@ -172,6 +183,7 @@ pub unsafe fn install_all(addresses: &Addresses) -> Hooks {
     const FIND_ITEM_PROLOGUE: [u8; 5] = [0x83, 0xEC, 0x08, 0x56, 0x57];
 
     search::set_continue(addresses.bag_find_item_continue);
+    search::set_slot_user(addresses.find_item_slot_user);
     hooks.detour(
         "Bag::find_item",
         addresses.bag_find_item,
@@ -190,6 +202,86 @@ pub unsafe fn install_all(addresses: &Addresses) -> Hooks {
         &CAN_STACK_PROLOGUE,
     );
 
+    // `push ecx; push ebx; push esi; push edi; mov edi, ecx` - six bytes.
+    const HAS_AMMO_PROLOGUE: [u8; 6] = [0x51, 0x53, 0x56, 0x57, 0x8B, 0xF9];
+
+    reload::set_ammo_table(addresses.ammo_table);
+    reload::set_has_ammo_continue(addresses.bag_has_ammo_continue);
+    hooks.detour(
+        "Bag::has_ammo",
+        addresses.bag_has_ammo,
+        reload::has_ammo_stub as unsafe extern "C" fn() as usize,
+        &HAS_AMMO_PROLOGUE,
+    );
+
+    // `sub esp, 0x2C; push ebx; mov ebx, ecx` - six bytes.
+    const LOAD_AMMO_PROLOGUE: [u8; 6] = [0x83, 0xEC, 0x2C, 0x53, 0x8B, 0xD9];
+
+    reload::set_load_ammo_continue(addresses.bag_load_ammo_continue);
+    hooks.detour(
+        "Bag::load_ammo",
+        addresses.bag_load_ammo,
+        reload::load_ammo_stub as unsafe extern "C" fn() as usize,
+        &LOAD_AMMO_PROLOGUE,
+    );
+
+    // `mov ecx, [0xDCBF44]` - one instruction of six bytes, which the
+    // trampoline redoes from the address table.
+    const COUNT_ITEM_PROLOGUE: [u8; 6] = [0x8B, 0x0D, 0x44, 0xBF, 0xDC, 0x00];
+
+    tally::set_continue(addresses.count_item_continue);
+    tally::set_owner_holder(addresses.bag_owner_holder);
+    hooks.detour(
+        "count_item",
+        addresses.count_item,
+        tally::count_item_stub as unsafe extern "C" fn() as usize,
+        &COUNT_ITEM_PROLOGUE,
+    );
+
+    // `sub esp, 8; push ebx; push esi` - five bytes.
+    const OWNER_COUNT_PROLOGUE: [u8; 5] = [0x83, 0xEC, 0x08, 0x53, 0x56];
+
+    tally::set_owner_count_continue(addresses.owner_count_item_continue);
+    hooks.detour(
+        "owner_count_item",
+        addresses.owner_count_item,
+        tally::owner_count_stub as unsafe extern "C" fn() as usize,
+        &OWNER_COUNT_PROLOGUE,
+    );
+
+    // Whatever was done to the six, they have to fit in them.
+    tidy::set_continue(addresses.bag_organize_continue);
+    hooks.detour(
+        "Bag::organize",
+        addresses.bag_organize,
+        tidy::organize_stub as unsafe extern "C" fn() as usize,
+        &tidy::PROLOGUE,
+    );
+
+    // The same first instruction as `count_item`: `mov ecx, [0xDCBF44]`.
+    partner_equip::set_continue(addresses.partner_equip_handgun_continue);
+    partner_equip::set_owner_holder(addresses.bag_owner_holder);
+    hooks.detour(
+        "partner_equip_handgun",
+        addresses.partner_equip_handgun,
+        partner_equip::equip_stub as unsafe extern "C" fn() as usize,
+        &COUNT_ITEM_PROLOGUE,
+    );
+
+    // Runs every frame of play, and is written while there is no room to play
+    // in yet: this is a few milliseconds after the code is decrypted.
+    crate::game::play::set_addresses(addresses);
+    frame::set_continue(addresses.room_phases_run_continue);
+    let on_the_frame = hooks.detour(
+        "RoomPhases::run",
+        addresses.room_phases_run,
+        frame::frame_stub as unsafe extern "C" fn() as usize,
+        &frame::PROLOGUE,
+    );
+    if !on_the_frame {
+        frame::not_installed();
+    }
+
     // Confirming an item: the saved slot must be a head, never a filler.
     confirm::set_continue(addresses.menu_confirm_continue);
     detour::jump_over(
@@ -199,6 +291,29 @@ pub unsafe fn install_all(addresses: &Addresses) -> Hooks {
         &confirm::SAVE_SLOT,
         confirm::confirm_stub as unsafe extern "C" fn() as usize,
     );
+
+    // On both sides of the keys: the selection must not be on a filler.
+    step::set_continue(addresses.menu_read_phase_continue, addresses.menu_show_selection_continue);
+    detour::jump_over(
+        &mut hooks.patches,
+        "the start of the item list's step",
+        addresses.menu_read_phase,
+        &step::READ_PHASE,
+        step::start_stub as unsafe extern "C" fn() as usize,
+    );
+    detour::jump_over(
+        &mut hooks.patches,
+        "the end of the item list's step",
+        addresses.menu_show_selection,
+        &step::FIRST_TAB,
+        step::end_stub as unsafe extern "C" fn() as usize,
+    );
+
+    // Moving down: from the right column the game could step out of the six.
+    cursor::stay_among_the_six(&mut hooks.patches, &addresses.menu_step_down);
+
+    // And from the bottom row there is more to show than the game knows of.
+    edge::listen(&mut hooks.patches, &addresses.menu_no_row_below, addresses.menu_show_selection);
 
     log_info!("{} hook(s) installed.", hooks.len());
     hooks

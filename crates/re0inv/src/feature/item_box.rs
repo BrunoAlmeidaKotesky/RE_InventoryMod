@@ -35,6 +35,7 @@ use std::sync::Mutex;
 
 use crate::core::logging::{log_info, log_warn};
 use crate::game::inventory::{Bag, Item, BAG_SIZE};
+use crate::store::registry::Rest;
 use crate::store::window::Window;
 
 /// Whether the partner panel is currently showing the box.
@@ -107,12 +108,23 @@ pub fn open_from_key() -> bool {
         return true;
     }
 
-    if !within_reach() {
+    if !ANYWHERE.load(Ordering::Relaxed) && !within_reach() {
         log_info!("The item box is only reachable at a typewriter.");
         return false;
     }
 
     open("Partner panel now showing the item box.")
+}
+
+/// Set by the debugging probe: the key then opens the box wherever the
+/// inventory is open, so a test does not have to walk to a typewriter.
+static ANYWHERE: AtomicBool = AtomicBool::new(false);
+
+pub fn allow_anywhere(allowed: bool) {
+    ANYWHERE.store(allowed, Ordering::Relaxed);
+    if allowed {
+        log_info!("Debug: the box key opens the box anywhere, not only at a typewriter.");
+    }
 }
 
 /// Shows the box because the player chose it on the typewriter prompt.
@@ -200,6 +212,13 @@ pub fn exists() -> bool {
     STORAGE.lock().map(|s| s.is_some()).unwrap_or(false)
 }
 
+/// Puts the tests of a session without a box in one, whatever the test
+/// before them did.
+#[cfg(test)]
+pub(crate) fn switch_off() {
+    *STORAGE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 /// The state of this module's locks, for the hang report.
 pub fn lock_states() -> Vec<(&'static str, &'static str)> {
     use crate::debug::hang::describe_lock;
@@ -255,7 +274,7 @@ pub fn with_window<R>(view: *const Bag, action: impl FnOnce(&mut Window) -> R) -
 /// The same trick the inventory uses to answer "is this item in the bag" for
 /// slots outside the window, and needed here for the same reason: the game
 /// walks six slots and the box has many more.
-pub fn probe_positions(view: *const Bag, mut ask: impl FnMut() -> i32) -> Option<i32> {
+pub fn probe_positions(view: *const Bag, rest: Rest, mut ask: impl FnMut() -> i32) -> Option<i32> {
     let mut storage = STORAGE.lock().ok()?;
     let storage = storage.as_mut()?;
 
@@ -268,6 +287,7 @@ pub fn probe_positions(view: *const Bag, mut ask: impl FnMut() -> i32) -> Option
 
     let started_at = storage.window.position();
     let candidates: Vec<usize> = storage.window.positions().collect();
+    let mut found = None;
 
     for position in candidates {
         storage.window.set_position(position);
@@ -277,18 +297,23 @@ pub fn probe_positions(view: *const Bag, mut ask: impl FnMut() -> i32) -> Option
         // Safe to hold the lock across: the game's search reaches nothing
         // hooked (see registry::probe_positions).
         let answer = ask();
-        if answer >= 0 {
+        if answer >= 0 && rest == Rest::OnTheFind {
             return Some(answer);
         }
 
         bag = storage.read();
+
+        if answer >= 0 {
+            found = Some(answer);
+            break;
+        }
     }
 
     storage.window.set_position(started_at);
     storage.window.write_into(&mut bag);
     storage.write(&bag);
 
-    None
+    found
 }
 
 /// Moves the box's window by whole rows, and reports whether it moved.
@@ -424,6 +449,25 @@ pub fn contents() -> Vec<Item> {
     storage.window.read_from(&bag);
 
     storage.window.store().as_slice().to_vec()
+}
+
+/// Puts `item` in the box without the screen, if there is a box and room in
+/// it.
+pub fn deposit(item: Item) -> bool {
+    let Ok(mut storage) = STORAGE.lock() else {
+        return false;
+    };
+
+    let Some(storage) = storage.as_mut() else {
+        return false;
+    };
+
+    let mut bag = storage.read();
+    storage.window.read_from(&bag);
+    let received = storage.window.receive(item);
+    storage.window.write_into(&mut bag);
+    storage.write(&bag);
+    received
 }
 
 /// Replaces everything the box holds, from the side file or a new game.

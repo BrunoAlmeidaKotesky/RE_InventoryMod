@@ -1,21 +1,16 @@
-//! Confirming an item while the selection rests on the tail of a two-slot one.
+//! Choosing "Combine" while the selection rests on the tail of a two-slot item.
 //!
-//! A two-slot item is its head followed by a filler, id 180. The game's own
-//! moves mostly keep the selection off the filler: moving up onto the right
-//! column checks the left neighbour and pulls the selection onto the head
-//! (`0x005E2019`-`0x005E206C`), and moving right steps over the whole item.
-//! Moving *down* the right column does not check (`0x005E20D6`-`0x005E2153`),
-//! so a two-slot item in the bottom row can be reached on its tail.
+//! A two-slot item is its head followed by a filler, id 180. "Combine" copies
+//! the selection's slot into `+0x2B8` (`0x005E382B`), which is where picking
+//! the second item starts from. The store this instruction is replaced with
+//! saves the head instead, and pulls the selection onto it the way the game's
+//! own up-move does.
 //!
-//! Confirming there copies the tail's slot into `+0x2B8` (`0x005E382B`), and
-//! Examine builds its viewer for item 180. That item has no data, the viewer's
-//! keyframe lookup finds no range for it (`0x005F5A90`), and the assertion at
-//! `0x005F5ABE` ends the game. With six slots the layout that allows it is
-//! rare; with a window over twelve it is ordinary.
-//!
-//! The store this instruction is replaced with saves the head instead, and
-//! pulls the selection onto it the way the game's own up-move does, so every
-//! action that follows sees the item and not its filler.
+//! "Combine" is the only action that comes this way. The others read the
+//! selection itself, and this was once believed to cover them too: "Examine"
+//! on a tail still closed the game. `step.rs` keeps the selection off a tail
+//! to begin with, whatever is chosen; this is a last look before the slot is
+//! kept.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 

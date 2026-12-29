@@ -13,8 +13,10 @@
 #   powershell -ExecutionPolicy Bypass -File tools\game.ps1 stop
 #
 # Keys: a name alone is a 90 ms tap, NAME:ms holds it, wait:ms pauses, and
-# A+B presses both together. Names are letters, digits, ENTER ESC SPACE SHIFT
-# TAB UP DOWN LEFT RIGHT HOME END PGUP PGDN F1..F12.
+# A+B presses both together. +NAME keeps a key down until -NAME, or the end of
+# the sequence: "+SHIFT wait:800 SPACE wait:400 -SHIFT" aims and fires. Names
+# are letters, digits, ENTER ESC SPACE SHIFT TAB UP DOWN LEFT RIGHT HOME END
+# PGUP PGDN F1..F12.
 #
 # -Deliver focus (default) brings the window forward, sends real key events
 # and gives the focus back. This is the one the game answers to; while keys
@@ -379,24 +381,41 @@ function Send-Keys([IntPtr]$window, [string]$sequence) {
         else { [Re0.Native]::Key($vk, $down) }
     }
 
-    foreach ($step in ($sequence -split '\s+' | Where-Object { $_ })) {
-        $name, $ms = $step -split ':', 2
-        $hold = if ($ms) { [int]$ms } else { 90 }
+    $kept = @()
 
-        if ($name -ieq 'wait') {
+    try {
+        foreach ($step in ($sequence -split '\s+' | Where-Object { $_ })) {
+            $name, $ms = $step -split ':', 2
+            $hold = if ($ms) { [int]$ms } else { 90 }
+
+            if ($name -ieq 'wait') {
+                Start-Sleep -Milliseconds $hold
+                continue
+            }
+
+            if ($name -match '^([+-])(.+)$') {
+                $vk = Resolve-Key $Matches[2]
+                $down = $Matches[1] -eq '+'
+                & $press $vk $down
+                $kept = @($kept | Where-Object { $_ -ne $vk })
+                if ($down) { $kept += $vk }
+                Start-Sleep -Milliseconds 70
+                continue
+            }
+
+            $codes = @($name -split '\+' | ForEach-Object { Resolve-Key $_ })
+
+            foreach ($vk in $codes) { & $press $vk $true }
             Start-Sleep -Milliseconds $hold
-            continue
+            [array]::Reverse($codes)
+            foreach ($vk in $codes) { & $press $vk $false }
+
+            # Long enough for the game to see the key released before the next.
+            Start-Sleep -Milliseconds 70
         }
-
-        $codes = @($name -split '\+' | ForEach-Object { Resolve-Key $_ })
-
-        foreach ($vk in $codes) { & $press $vk $true }
-        Start-Sleep -Milliseconds $hold
-        [array]::Reverse($codes)
-        foreach ($vk in $codes) { & $press $vk $false }
-
-        # Long enough for the game to see the key released before the next.
-        Start-Sleep -Milliseconds 70
+    } finally {
+        # A key left down would stay down for the whole desktop.
+        foreach ($vk in $kept) { & $press $vk $false }
     }
 }
 
@@ -434,6 +453,15 @@ switch ($Action) {
 
         $screen = Move-OffPrimary $window
         $muted = Set-GameMute $true 20
+
+        # Another mod can put the window back after the move: Fusion Fix's
+        # borderless mode recentres it on the primary once its device is up.
+        # Watched for a few seconds and moved again if it came back.
+        $watchUntil = (Get-Date).AddSeconds(10)
+        while ((Get-Date) -lt $watchUntil) {
+            Start-Sleep -Milliseconds 500
+            if ((Get-WindowScreen $window).Primary) { $screen = Move-OffPrimary $window }
+        }
 
         if (-not $KeepFocus -and $previous -ne [IntPtr]::Zero -and $previous -ne $window) {
             Start-Sleep -Milliseconds 500

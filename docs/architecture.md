@@ -82,19 +82,23 @@ juggling.
 | `0x004DB440` | index of the first empty slot, or `-1` | entry point |
 | `0x004DB480` | number of empty slots | entry point |
 | `0x004DBD60` | search by item id | entry point |
-| `0x004DC300` | search by item id, variant | entry point |
-| `0x004DC370` | search by item id, variant | entry point |
 | `0x004DC070` | find a combination partner | entry point |
-| `0x004DB1D0` | walks after reading the equipped index | entry point, more state |
-| `0x004DB6B0` | same, two loops | entry point, more state |
+| `0x004DB1D0` | is there ammunition for the equipped weapon | entry point |
+| `0x004DB6B0` | reloads the equipped weapon | entry point |
 | `0x004DA9D0` | fills three output indices, six loops | largest, needs study |
 
 Two more reach a bag through an accessor rather than receiving one:
 `0x0057F5A0` and `0x005AF2C0`.
 
-Each becomes a reimplementation against the full store rather than the view.
-The semantics are simple — find, count, search — so these are ordinary Rust, not
-assembly.
+That was the plan. What shipped is less: none is reimplemented. Each hook
+arranges for the six the game is shown to contain what it is looking for —
+the window is moved, or a row held while the others slide — and then lets the
+game's own routine run on them. `docs/game-internals.md` has each one, and
+which were found unhooked by the audit of 2026-12-15 (reloading, the item
+count, the partner's handgun). `0x004DA9D0` is `organize`: it packs the six it
+is given, and ends the process when they need more than six slots. A page of a
+longer inventory can come to that, so the hook moves something to another page
+before it runs.
 
 ## Invariants the store must maintain
 
@@ -102,22 +106,53 @@ Two-slot items make the store more than a flat list. The rules are absolute:
 
 - A two-slot item occupies an even index and is followed by the filler, id 180.
 - The filler appears only at odd indices, and only after a two-slot item.
-- No empty slot may precede a non-empty one.
 - The slot count is always even, and the window scrolls by even steps.
+
+One rule of the game's own bag does not hold here: there, no empty slot comes
+before a full one. The game tidies the six in view and nothing else, so an empty
+slot can be left on one page with items on the next, and whatever goes over the
+store has to expect it.
 
 Any operation that can break these needs a repair pass afterwards, because the
 game itself leaves the bag in an inconsistent state partway through an exchange.
 
 ## Save data
 
-Extra slots and box contents have to persist, which means extending the save
-file. The mod writes its own section with its own magic marker.
+Extra slots and box contents have to persist. The first plan was to extend the
+save file; what shipped writes a file of its own beside the executable,
+`re0inv_saves.bin`, and never touches the game's.
 
-Two consequences that need deciding before any of it ships:
+Each of the game's slots has a record there: both whole inventories, where the
+six the game saved sit in each, and the box. The two files can disagree, and a
+disagreement must never cost anything:
 
-- Uninstalling the mod while items sit in the extra slots loses them.
-- The format is deliberately not compatible with any other mod's, so contents do
-  not migrate from one to the other without an explicit importer.
+- Before the game saves its two bags, the mod makes them hold the same six the
+  record describes.
+- On load the record is compared with the six in the save, which are already in
+  memory by then. The same six: the record is used. Nearly the same: the two
+  are put together and everything either of them holds is kept. Six of another
+  save: the bags stay as the game saved them.
+- The box of the slot always comes back; there is nothing in the save to
+  compare it with.
+
+Uninstalling the mod while items sit in the extra slots leaves them in that
+file, out of the game's reach. The format is not compatible with any other
+mod's, so nothing migrates from one to the other.
+
+## An item that is gone
+
+Fixing a loss does not bring back what earlier versions lost, and a save
+without the hookshot, or without the key of a door still locked, cannot be
+finished. The game's own save has the answer: it remembers every item ever
+picked up, and what each was used for (`docs/game-internals.md`, "What the
+world remembers"). An item of the story that was picked up, has not done its
+job, and is with neither character, not in the box and on no floor was lost.
+`feature::recovery` has the list, with the flag that says each is no longer
+needed, and gives back what is missing.
+
+It only acts while the player walks around in control, on the game's own
+thread and between two frames (`hook::frame`, `game::play`), and only after
+several looks in a row agree.
 
 ## Credits
 

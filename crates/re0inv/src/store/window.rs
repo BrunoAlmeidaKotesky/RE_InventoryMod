@@ -9,14 +9,14 @@
 //! different rows, and would let a two-slot item straddle the window edge in a
 //! way the game cannot draw.
 
-use crate::game::inventory::{Bag, Item, BAG_SIZE};
+use crate::game::inventory::{is_two_slot, Bag, Item, BAG_SIZE, SLOT_TWO_FILLER};
 use crate::store::slots::Slots;
 
 /// What the game stores in the equipped index when nothing is equipped.
 const NOTHING_EQUIPPED: i32 = -1;
 
 /// Rows in the window. Two slots each.
-const ROWS: usize = BAG_SIZE / 2;
+pub const ROWS: usize = BAG_SIZE / 2;
 
 /// A visible row held on one store row while the other rows keep sliding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -305,6 +305,12 @@ impl Window {
             .and_then(|slot| self.store_index(slot));
     }
 
+    /// Forgets what is equipped, for when the game is about to equip
+    /// something else and must not be pulled back to the old weapon first.
+    pub fn unequip(&mut self) {
+        self.equipped = None;
+    }
+
     /// Brings the equipped item back into view if the window left it.
     ///
     /// Returns whether the window moved. The game reads the equipped index
@@ -356,6 +362,144 @@ impl Window {
                 .position(|candidate| *candidate == item)
         });
         self.position = self.position.min(self.max_position());
+    }
+
+    /// Puts `item` wherever the store has room for it, in view or not, and
+    /// says whether it did.
+    ///
+    /// For something that arrives without the game having asked for a slot.
+    /// Everything already there stays where it is, with one exception: a
+    /// two-slot item needs a row to itself, and when the only free slots are
+    /// in different rows, the item beside one of them moves into another.
+    pub fn receive(&mut self, item: Item) -> bool {
+        if !is_two_slot(item.id) {
+            return self
+                .store
+                .first_empty()
+                .is_some_and(|index| self.store.set(index, item));
+        }
+
+        self.free_row().is_some_and(|row| {
+            self.store.set(row, item) && self.store.set(row + 1, Item::filler())
+        })
+    }
+
+    /// The first slot of a row with nothing in it, made by moving one item if
+    /// there is none and one move makes it.
+    ///
+    /// The item moved is never the equipped one, whose slot number the game
+    /// holds, nor half of a pair.
+    fn free_row(&mut self) -> Option<usize> {
+        let free: Vec<usize> = (0..self.store.capacity())
+            .filter(|&index| self.store.get(index).is_some_and(|item| item.is_empty()))
+            .collect();
+
+        if let Some(&row) = free.iter().find(|&&index| index.is_multiple_of(2) && free.contains(&(index + 1))) {
+            return Some(row);
+        }
+
+        // Every free slot shares its row with something now.
+        let beside = free.iter().map(|index| index ^ 1).find(|&index| {
+            self.equipped != Some(index)
+                && self
+                    .store
+                    .get(index)
+                    .is_some_and(|item| !is_two_slot(item.id) && item.id != SLOT_TWO_FILLER)
+        })?;
+        let elsewhere = free.iter().copied().find(|&index| index != beside ^ 1)?;
+
+        let moved = self.store.get(beside)?;
+        self.store.set(elsewhere, moved);
+        self.store.set(beside, Item::EMPTY);
+        Some(beside & !1)
+    }
+
+    /// Empties one slot in view by moving what is in it to a free slot out of
+    /// view, and says whether it could.
+    ///
+    /// Never the item in the visible slot `keep`, if there is one the game is
+    /// about to reach for by its number, nor half of a pair, nor one with
+    /// nothing left of it, which the game clears away only from the six. The
+    /// last of the rest goes, to the first free slot of the other pages, so
+    /// that what is seen changes the least.
+    ///
+    /// The equipped one only if it is all there is to move, next to two pairs
+    /// say. It stays equipped, out of view, as when the list is scrolled away
+    /// from it.
+    pub fn free_a_slot_in_view(&mut self, keep: Option<usize>) -> bool {
+        let to = (0..self.store.capacity()).find(|&index| {
+            self.visible_slot(index).is_none() && self.store.get(index).is_some_and(|item| item.is_empty())
+        });
+
+        let mut singles = (0..BAG_SIZE)
+            .rev()
+            .filter(|&slot| Some(slot) != keep)
+            .filter_map(|slot| self.store_index(slot))
+            .filter(|&index| self.store.get(index).is_some_and(|item| item.width() == 1))
+            .collect::<Vec<_>>();
+        // Last of all, and the order of the rest as it was.
+        singles.sort_by_key(|&index| self.equipped == Some(index));
+
+        let (Some(to), Some(&from)) = (to, singles.first()) else {
+            return false;
+        };
+        let Some(item) = self.store.get(from) else {
+            return false;
+        };
+
+        if self.equipped == Some(from) {
+            self.equipped = Some(to);
+        }
+        self.store.set(to, item) && self.store.set(from, Item::EMPTY)
+    }
+
+    /// The slots that what is in view takes up once the game has tidied it.
+    pub fn slots_taken_in_view(&self) -> usize {
+        (0..BAG_SIZE)
+            .filter_map(|slot| self.store_index(slot))
+            .filter_map(|index| self.store.get(index))
+            .map(|item| item.width())
+            .sum()
+    }
+
+    /// Moves the piles of an item ahead of the empty slots among the six in
+    /// view, and says whether any moved.
+    ///
+    /// The game tops piles up by walking the six and pouring into the first
+    /// slot that holds the item or holds nothing (`0x004DC070`). Its own bag
+    /// is packed after every change, so there a pile always comes first. A
+    /// page of the store can have an empty slot ahead of the pile, and that
+    /// slot would take everything the pile had room for.
+    ///
+    /// Only an item that piles belongs here: those all take a single slot.
+    pub fn piles_before_holes(&mut self, id: i32) -> bool {
+        let mut moved = false;
+
+        for slot in 0..BAG_SIZE {
+            let Some(from) = self.store_index(slot) else {
+                continue;
+            };
+            let Some(pile) = self.store.get(from).filter(|item| item.id == id && !item.is_empty()) else {
+                continue;
+            };
+            let Some(to) = self
+                .first_visible_empty()
+                .filter(|&hole| hole < slot)
+                .and_then(|hole| self.store_index(hole))
+            else {
+                continue;
+            };
+
+            self.store.set(to, pile);
+            self.store.set(from, Item::EMPTY);
+            // Molotov cocktails pile up and can be in hand.
+            if self.equipped == Some(from) {
+                self.equipped = Some(to);
+            }
+            moved = true;
+        }
+
+        moved
     }
 
     /// Store index currently shown in visible slot `slot`.
@@ -452,6 +596,12 @@ impl Window {
         self.position = (sequence_row * 2).min(self.max_position());
     }
 
+    /// The store index each visible row starts at: all there is to say about
+    /// which part of the store the six slots are showing.
+    pub fn rows_shown(&self) -> [Option<usize>; ROWS] {
+        std::array::from_fn(|row| self.store_index(row * 2))
+    }
+
     pub fn is_pinned(&self) -> bool {
         self.pin.is_some()
     }
@@ -460,10 +610,10 @@ impl Window {
     ///
     /// `keep` names a visible slot whose item should stay where it is on
     /// screen, if the plain window can show it there; otherwise the item is
-    /// merely kept in view.
-    pub fn unpin(&mut self, keep: Option<usize>) {
+    /// merely kept in view. The answer is the slot it is in now.
+    pub fn unpin(&mut self, keep: Option<usize>) -> Option<usize> {
         if self.pin.is_none() {
-            return;
+            return keep;
         }
 
         let kept = keep.and_then(|slot| self.store_index(slot).map(|index| (slot, index)));
@@ -482,6 +632,8 @@ impl Window {
             }
             None => self.position = self.position.min(self.max_position()),
         }
+
+        kept.and_then(|(_, index)| self.visible_slot(index))
     }
 
     /// Repairs the store, then moves the window back into range.
@@ -540,6 +692,44 @@ mod tests {
         assert_eq!(ids(&window), [HERB, HERB + 1]);
     }
 
+    /// Holding a row leaves what is on screen as it is, and scrolling around
+    /// it does not: that is what tells a panel that has to be drawn again.
+    #[test]
+    fn the_rows_shown_change_with_a_scroll_and_not_with_a_hold() {
+        for position in [0, 2, 6] {
+            for row in 0..ROWS {
+                let mut window = filled_window(12);
+                window.set_position(position);
+                let before = window.rows_shown();
+                assert_eq!(before, [0, 2, 4].map(|slot| Some(position + slot)));
+
+                window.pin_row(row);
+                assert_eq!(window.rows_shown(), before, "row {row} held at {position}");
+
+                assert!(window.scroll_rows(if position == 6 { -1 } else { 1 }));
+                assert_ne!(window.rows_shown(), before, "scrolled with row {row} held at {position}");
+
+                window.unpin(Some(row * 2));
+                assert_eq!(window.rows_shown(), before, "row {row} let go at {position}");
+            }
+        }
+    }
+
+    /// The position alone does not say it: let go with nothing to keep in
+    /// place, the window stays where it was scrolled to and one row changes.
+    #[test]
+    fn letting_a_row_go_can_change_what_is_shown_without_moving_the_window() {
+        let mut window = filled_window(12);
+        window.pin_row(1);
+        window.scroll_rows(2);
+        assert_eq!(window.rows_shown(), [6, 2, 8].map(Some));
+
+        let position = window.position();
+        window.unpin(None);
+        assert_eq!(window.position(), position);
+        assert_eq!(window.rows_shown(), [4, 6, 8].map(Some));
+    }
+
     /// A record is the whole store, empties included. Measuring its length
     /// would make a smaller setting do nothing for every earlier save.
     #[test]
@@ -573,6 +763,69 @@ mod tests {
         // A larger setting than the record simply grows.
         let grown = Window::with_items(12, &record[..8], 0);
         assert_eq!(grown.store().capacity(), 12);
+    }
+
+    #[test]
+    fn piles_go_ahead_of_the_empty_slots_in_view() {
+        const PILE: i32 = 32;
+        const HALF: i32 = SLOT_TWO_FILLER;
+
+        for (before, after) in [
+            // One pile, two empty slots ahead of it.
+            ([1, 0, 0, PILE, 3, 0], [1, PILE, 0, 0, 3, 0]),
+            // Past a pair, which stays where it is.
+            ([0, 1, SHOTGUN, HALF, PILE, PILE], [PILE, 1, SHOTGUN, HALF, PILE, 0]),
+            // The slot the first one leaves is the next one's.
+            ([0, PILE, PILE, 1, PILE, 2], [PILE, PILE, PILE, 1, 0, 2]),
+            // The first is already ahead and the second is not.
+            ([PILE, 0, PILE, 1, 2, 3], [PILE, PILE, 0, 1, 2, 3]),
+        ] {
+            let mut window = window_of(&before);
+            assert!(window.piles_before_holes(PILE), "{before:?}");
+            assert_eq!(ids(&window), after, "{before:?}");
+            assert!(!window.piles_before_holes(PILE), "{before:?} a second time");
+        }
+    }
+
+    #[test]
+    fn piles_ahead_of_every_empty_slot_stay_where_they_are() {
+        for ids_before in [[1, 32, 0, 0, 0, 0], [1, 2, 3, 4, 5, 32], [1, 0, 2, 0, 3, 0], [0; 6]] {
+            let mut window = window_of(&ids_before);
+            assert!(!window.piles_before_holes(32));
+            assert_eq!(ids(&window), ids_before);
+        }
+    }
+
+    /// What is out of view is none of the merge's business: neither an empty
+    /// slot there is used, nor a pile there moved.
+    #[test]
+    fn only_the_six_in_view_change_places() {
+        let before = [0, 32, 1, 2, 0, 32, 3, 4, 5, 6, 0, 32];
+        let mut window = window_of(&before);
+        window.set_position(4);
+
+        assert!(window.piles_before_holes(32));
+        assert_eq!(ids(&window), [0, 32, 1, 2, 32, 0, 3, 4, 5, 6, 0, 32]);
+    }
+
+    /// The pile keeps its count, and stays in hand if it was: Molotov
+    /// cocktails are a pile and a weapon.
+    #[test]
+    fn a_pile_in_hand_stays_in_hand_when_it_moves_up() {
+        const MOLOTOV: i32 = 14;
+        let mut window = window_of(&[1, 0, 2, 3, 0, 0]);
+        window.store_mut().set(4, Item { id: MOLOTOV, count: 7 });
+        window.adopt_equipped(4);
+
+        assert!(window.piles_before_holes(MOLOTOV));
+        assert_eq!(window.store().get(1), Some(Item { id: MOLOTOV, count: 7 }));
+        assert_eq!(window.equipped(), Some(1));
+
+        // Something else in hand is not touched by it.
+        let mut window = window_of(&[1, 0, 2, MOLOTOV, 0, 0]);
+        window.adopt_equipped(2);
+        assert!(window.piles_before_holes(MOLOTOV));
+        assert_eq!(window.equipped(), Some(2));
     }
 
     #[test]
@@ -944,7 +1197,7 @@ mod tests {
         assert_eq!(shown(&window), vec![8, 9, 2, 3, 10, 11]);
 
         // Slot 4 shows store index 10; the plain window at position 6 too.
-        window.unpin(Some(4));
+        assert_eq!(window.unpin(Some(4)), Some(4));
         assert!(!window.is_pinned());
         assert_eq!(window.position(), 6);
         assert_eq!(shown(&window), vec![6, 7, 8, 9, 10, 11]);
@@ -954,8 +1207,20 @@ mod tests {
         again.scroll_rows(99);
         // Slot 4 is the pinned row: store index 4 cannot sit at slot 4 with an
         // even position past zero, so it is merely kept in view.
-        again.unpin(Some(4));
+        assert_eq!(again.unpin(Some(4)), again.visible_slot(4));
         assert!(again.visible_slot(4).is_some());
+
+        // Slot 0 shows store index 8, too near the end to be first in a plain
+        // window: it is a row down, and that is the answer.
+        let mut last = numbered(12);
+        last.pin_row(1);
+        last.scroll_rows(99);
+        assert_eq!(last.unpin(Some(0)), Some(2));
+        assert_eq!(shown(&last)[2], 8);
+
+        // With no row held nothing moves.
+        assert_eq!(last.unpin(Some(5)), Some(5));
+        assert_eq!(last.unpin(None), None);
     }
 
     #[test]
@@ -993,5 +1258,146 @@ mod tests {
         assert!(window.keep_equipped_visible());
         assert!(window.visible_slot(1).is_some());
         assert!(!window.keep_equipped_visible());
+    }
+
+    /// What a window holds, one id for each slot.
+    fn ids(window: &Window) -> Vec<i32> {
+        window.store().as_slice().iter().map(|item| item.id).collect()
+    }
+
+    fn window_of(ids: &[i32]) -> Window {
+        let mut window = Window::new(ids.len());
+        for (index, &id) in ids.iter().enumerate() {
+            window.store_mut().set(index, if id == 0 { Item::EMPTY } else { item(id) });
+        }
+        window
+    }
+
+    #[test]
+    fn a_pair_is_received_in_a_free_row_and_nothing_else_moves() {
+        let mut window = window_of(&[31, 0, 32, 33, 34, 35, 0, 0]);
+
+        assert!(window.receive(Item { id: SHOTGUN, count: 7 }));
+        assert_eq!(ids(&window), [31, 0, 32, 33, 34, 35, SHOTGUN, SLOT_TWO_FILLER]);
+        assert_eq!(window.store().get(6), Some(Item { id: SHOTGUN, count: 7 }));
+        assert_eq!(window.store().get(7), Some(Item::filler()));
+        assert_eq!(window.position(), 0);
+        assert!(window.receive(item(HERB)));
+        assert_eq!(ids(&window)[1], HERB);
+        assert!(!window.receive(item(HERB)));
+    }
+
+    /// Two free slots in two rows are room for a pair once one item moves.
+    #[test]
+    fn a_pair_is_received_when_the_free_slots_are_apart() {
+        let mut window = window_of(&[SHOTGUN, SLOT_TWO_FILLER, 31, 0, 32, 33, 0, 34]);
+
+        assert!(window.receive(item(104)));
+        assert_eq!(ids(&window), [SHOTGUN, SLOT_TWO_FILLER, 104, SLOT_TWO_FILLER, 32, 33, 31, 34]);
+        assert!(window.store().is_aligned() && !window.store().is_broken());
+    }
+
+    /// The game holds the equipped weapon by its slot number.
+    #[test]
+    fn the_equipped_item_is_never_the_one_that_moves() {
+        let mut window = window_of(&[31, 0, 32, 33, 0, 34]);
+        window.adopt_equipped(0);
+
+        assert!(window.receive(item(104)));
+        assert_eq!(ids(&window), [31, 34, 32, 33, 104, SLOT_TWO_FILLER]);
+        assert_eq!(window.equipped(), Some(0));
+    }
+
+    /// The game leaves a pair on an odd slot now and then, with a free slot
+    /// on each side of it.
+    #[test]
+    fn half_of_a_pair_is_never_the_one_that_moves() {
+        let mut window = window_of(&[0, SHOTGUN, SLOT_TWO_FILLER, 0, 31, 0]);
+
+        assert!(window.receive(item(104)));
+        assert_eq!(ids(&window), [31, SHOTGUN, SLOT_TWO_FILLER, 0, 104, SLOT_TWO_FILLER]);
+    }
+
+    /// With no slot to keep, the last single item with something left of it
+    /// goes; the used up one stays, for the game to clear away.
+    #[test]
+    fn a_slot_in_view_is_freed_by_its_last_single_item() {
+        let mut window = window_of(&[31, 32, SHOTGUN, SLOT_TWO_FILLER, 33, 34, 35, 0]);
+        window.store_mut().set(5, Item { id: 34, count: 0 });
+        assert_eq!(window.slots_taken_in_view(), 5);
+
+        assert!(window.free_a_slot_in_view(None));
+        assert_eq!(ids(&window), [31, 32, SHOTGUN, SLOT_TWO_FILLER, 0, 34, 35, 33]);
+        assert_eq!(window.slots_taken_in_view(), 4);
+
+        // No free slot out of view any more.
+        assert!(!window.free_a_slot_in_view(None));
+        assert_eq!(ids(&window), [31, 32, SHOTGUN, SLOT_TWO_FILLER, 0, 34, 35, 33]);
+
+        // What the game reaches for stays.
+        let mut window = window_of(&[31, 32, 33, 34, 35, 36, 0, 0]);
+        assert!(window.free_a_slot_in_view(Some(5)));
+        assert_eq!(ids(&window), [31, 32, 33, 34, 0, 36, 35, 0]);
+    }
+
+    /// The weapon in hand goes when there is nothing else, and is still the
+    /// weapon in hand where it is now.
+    #[test]
+    fn the_equipped_item_goes_only_when_it_is_all_there_is() {
+        const HANDGUN: i32 = 3;
+
+        let mut window = window_of(&[31, 32, 33, 34, 35, HANDGUN, 0, 0]);
+        window.adopt_equipped(5);
+        assert!(window.free_a_slot_in_view(None));
+        assert_eq!(ids(&window), [31, 32, 33, 34, 0, HANDGUN, 35, 0]);
+        assert_eq!(window.equipped(), Some(5));
+
+        let pairs = [SHOTGUN, SLOT_TWO_FILLER, 104, SLOT_TWO_FILLER, 31, HANDGUN, 0, 0];
+        let mut window = window_of(&pairs);
+        window.adopt_equipped(5);
+        assert!(window.free_a_slot_in_view(Some(4)));
+        assert_eq!(ids(&window), [SHOTGUN, SLOT_TWO_FILLER, 104, SLOT_TWO_FILLER, 31, 0, HANDGUN, 0]);
+        assert_eq!(window.equipped(), Some(6));
+
+        // Nor then if it is what the game reaches for.
+        let mut window = window_of(&[SHOTGUN, SLOT_TWO_FILLER, 104, SLOT_TWO_FILLER, 0, HANDGUN, 0, 0]);
+        window.adopt_equipped(5);
+        assert!(!window.free_a_slot_in_view(Some(5)));
+        assert_eq!(window.equipped(), Some(5));
+    }
+
+    #[test]
+    fn a_pair_is_refused_without_two_free_slots() {
+        for full in [vec![31, 32, 33, 34, 35, 36], vec![31, 32, 33, 0, 35, 36]] {
+            let mut window = window_of(&full);
+            assert!(!window.receive(item(SHOTGUN)));
+            assert_eq!(ids(&window), full);
+        }
+    }
+
+    /// Whatever the layout, a pair gets in exactly when two slots are free,
+    /// and nothing that was there is gone afterwards.
+    #[test]
+    fn a_pair_fits_whenever_two_slots_are_free() {
+        for layout in 0..3usize.pow(4) {
+            // Four rows, each empty on the right, empty on both, or full.
+            let mut before = Vec::new();
+            let mut rest = layout;
+            for row in 0..4 {
+                let (left, right) = [(30 + row, 0), (0, 0), (30 + row, 40 + row)][rest % 3];
+                before.extend([left, right]);
+                rest /= 3;
+            }
+
+            let mut window = window_of(&before);
+            let room = before.iter().filter(|&&id| id == 0).count() >= 2;
+            assert_eq!(window.receive(item(SHOTGUN)), room, "{before:?}");
+
+            let after = ids(&window);
+            assert!(!window.store().is_broken() && window.store().is_aligned(), "{after:?}");
+            for id in before.iter().filter(|&&id| id != 0) {
+                assert_eq!(after.iter().filter(|&other| other == id).count(), 1, "{before:?} {after:?}");
+            }
+        }
     }
 }

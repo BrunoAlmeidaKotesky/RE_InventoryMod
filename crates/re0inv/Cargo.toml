@@ -1,6 +1,6 @@
 [package]
 name = "re0inv"
-version = "1.0.2"
+version = "1.5.3"
 edition = "2021"
 description = "Inventory expansion mod for Resident Evil 0 HD Remaster"
 license = "MIT"
@@ -22,9 +22,10 @@ default = ["expanded", "itembox", "doors", "saveanywhere"]
 expanded = []
 itembox = ["dep:msgtool"]
 doors = []
-# Opens the game's save screen on a key. It is carried out from inside a bag
-# accessor, so a build with only this feature still installs the accessor
-# hooks, passing the game's own six slots straight through.
+# Opens the game's save screen on a key, between two frames of play
+# (`hook::frame`). A build with only this feature still installs the bag
+# accessor hooks, which stand in for that moment if its own hook cannot be
+# installed, and pass the game's six slots straight through.
 saveanywhere = []
 
 # The one dependency is our own message-archive crate, and only when the box is

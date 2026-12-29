@@ -36,6 +36,9 @@ pub struct Config {
     pub item_box: ItemBoxConfig,
     pub backup: BackupConfig,
     pub save_anywhere: SaveAnywhereConfig,
+    /// Give back items of the story that were picked up, are still needed and
+    /// are nowhere.
+    pub recover_items: bool,
     pub debug: DebugConfig,
     /// Numeric settings whose value did not parse, kept for `sanitize` to
     /// report. Silently keeping the default is how a player who typed
@@ -132,6 +135,7 @@ impl Default for Config {
                 enabled: cfg!(feature = "saveanywhere"),
                 key: DEFAULT_SAVE_KEY,
             },
+            recover_items: true,
             debug: DebugConfig {
                 dump_text: false,
                 dump_path: "re0hd_text_dump.bin".to_string(),
@@ -201,6 +205,9 @@ impl Config {
                 Some(key) => cfg.save_anywhere.key = key,
                 None => cfg.unknown_keys.push(format!("SaveKey={v}")),
             }
+        }
+        if let Some(v) = get("recoveritems") {
+            cfg.recover_items = parse_bool(v, cfg.recover_items);
         }
         if let Some(v) = get("skipdoors") {
             cfg.doors.skip = parse_bool(v, cfg.doors.skip);

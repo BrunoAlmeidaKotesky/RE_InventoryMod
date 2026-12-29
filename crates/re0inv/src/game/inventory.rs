@@ -42,17 +42,53 @@ impl Item {
     /// An unoccupied slot. The game marks these with id zero.
     pub const EMPTY: Item = Item { id: 0, count: 0 };
 
-    /// The entry that occupies the second slot of a two-slot item.
+    /// The entry that occupies the second slot of a two-slot item, as the
+    /// game's own `organize` writes it: `mov [ebp+8], 0xB4` at `0x004DAD3C`
+    /// and `mov [..], 1` for the count at `0x004DAD5C`.
+    ///
+    /// The count matters. A filler written differently is rewritten by the
+    /// game the next time it organizes, and the six it was handed are then no
+    /// longer the six it was handed.
     pub const fn filler() -> Item {
         Item {
             id: SLOT_TWO_FILLER,
-            count: 0,
+            count: 1,
         }
     }
 
     pub fn is_empty(&self) -> bool {
         self.id == Item::EMPTY.id
     }
+
+    /// Whether there is nothing left of this, so that the game clears it away
+    /// the next time it tidies the six.
+    ///
+    /// Anything after the weapons (`0x004DAAFF`-`0x004DAB21`), and of the
+    /// weapons, which stay when they are empty, the ones that are thrown: 14 by
+    /// its id (`0x004DAADE`), 13 and 15 for having a limit of one
+    /// (`0x004DAABC`, by the table at `0x00CC6E40`).
+    pub fn is_used_up(&self) -> bool {
+        self.count == 0 && matches!(self.id, 13..=15 | 0x19..)
+    }
+
+    /// The slots this takes up once the game has tidied the six it is in.
+    ///
+    /// A filler takes none: the game clears them all, and writes one again
+    /// next to every two-slot item, which is where it is counted here.
+    pub fn width(&self) -> usize {
+        if self.is_empty() || self.id == SLOT_TWO_FILLER || self.is_used_up() {
+            0
+        } else if is_two_slot(self.id) {
+            2
+        } else {
+            1
+        }
+    }
+}
+
+/// The slots these take up between them once the game has tidied them.
+pub fn slots_taken(items: &[Item]) -> usize {
+    items.iter().map(Item::width).sum()
 }
 
 /// A character's inventory as the game stores it. 64 bytes.
@@ -124,5 +160,33 @@ impl Bag {
         }
 
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Against the game's own tables: `0x004DC820` for what takes two slots,
+    /// and `0x00CC6E40` for the limit of one that makes 13 and 15 go when they
+    /// are used.
+    #[test]
+    fn an_item_takes_the_slots_the_game_gives_it() {
+        for id in 1..=0x18 {
+            let pair = matches!(id, 5..=9 | 11 | 12 | 23);
+            assert_eq!(Item { id, count: 1 }.width(), if pair { 2 } else { 1 }, "{id}");
+            // An empty weapon is still a weapon. One that was thrown is not.
+            let thrown = matches!(id, 13..=15);
+            assert_eq!(Item { id, count: 0 }.is_used_up(), thrown, "{id}");
+        }
+
+        for id in 0x19..=179 {
+            assert_eq!(Item { id, count: 1 }.width(), if id == 104 { 2 } else { 1 }, "{id}");
+            assert_eq!(Item { id, count: 0 }.width(), 0, "{id}");
+        }
+
+        assert_eq!(Item::EMPTY.width(), 0);
+        assert_eq!(Item::filler().width(), 0);
+        assert_eq!(slots_taken(&[Item { id: 6, count: 0 }, Item::filler(), Item { id: 33, count: 9 }]), 3);
     }
 }

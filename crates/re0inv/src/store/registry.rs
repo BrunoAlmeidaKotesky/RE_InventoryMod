@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use crate::core::logging::{log_debug, log_info, log_warn};
 use crate::game::inventory::{Bag, Item, BAG_SIZE};
-use crate::store::window::Window;
+use crate::store::window::{Window, ROWS};
 
 /// One character's storage, and the bag the game is shown in its place.
 struct Entry {
@@ -102,6 +102,38 @@ impl Entry {
                 self.window.position() + 1
             );
         }
+    }
+
+    /// What every look at the bag ends with: whatever the game wrote is taken
+    /// in, and the view shows the window again.
+    fn settle(&mut self) {
+        if crate::hook::panel::screen_holds_the_window() {
+            self.sync();
+        } else {
+            self.sync_for_the_world();
+        }
+    }
+
+    /// Makes the game's own bag say what the view says.
+    ///
+    /// Code that reaches it without an accessor then sees the visible slots
+    /// rather than a stale copy, and it is what makes comparing the two mean
+    /// anything.
+    ///
+    /// # Safety
+    /// `own` must be this entry's bag inside the game's object, still alive.
+    unsafe fn publish_to(&mut self, own: *mut Bag) {
+        let published = self.read_view();
+        write(own, &published);
+        self.mirror = published;
+    }
+
+    /// Whether the memory this entry is keyed on still holds the bag this mod
+    /// last published there, so that writing to it is writing to the game's
+    /// bag and to nothing else.
+    fn own_is_ours(&self) -> bool {
+        let still_the_owner = crate::hook::accessor::current_owner().is_none_or(|current| current == self.owner);
+        still_the_owner && read_bag_guarded(self.owner + self.offset) == Some(self.mirror)
     }
 
     /// Publishes a window just rebuilt from the side file.
@@ -307,20 +339,10 @@ pub unsafe fn view_for(owner: usize, offset: usize) -> *mut Bag {
             );
         }
 
-        if crate::hook::panel::screen_holds_the_window() {
-            entry.sync();
-        } else {
-            entry.sync_for_the_world();
-        }
+        entry.settle();
     }
 
-    // Keep the game's own bag showing what the view shows. Code that reaches it
-    // without an accessor then sees the visible slots rather than a stale copy,
-    // and this is also what makes the comparison above mean anything.
-    let published = entry.read_view();
-    write(own_ptr, &published);
-    entry.mirror = published;
-
+    entry.publish_to(own_ptr);
     entry.report();
 
     entry.view
@@ -394,6 +416,19 @@ pub fn scroll_all(rows: i32) -> usize {
     moved
 }
 
+/// Whether the bag at `offset` is showing the last slots it has.
+pub fn at_the_end(offset: usize) -> bool {
+    let Ok(registry) = REGISTRY.lock() else {
+        return false;
+    };
+
+    registry
+        .entries
+        .iter()
+        .find(|entry| entry.offset == offset)
+        .is_some_and(|entry| entry.window.position() >= entry.window.max_position())
+}
+
 // --- Holding a row still for the inventory's two-item actions ---
 
 /// Runs `action` on every store at bag offset `offset`, through the usual
@@ -431,18 +466,23 @@ pub fn pin_row(offset: usize, visible_row: usize) -> bool {
 }
 
 /// Releases the held row of the bag at `offset`, keeping visible slot `keep`
-/// showing what it shows now where possible.
-pub fn unpin(offset: usize, keep: Option<usize>) -> bool {
-    with_offset(offset, |window| window.unpin(keep))
+/// showing what it shows now where possible. Answers the slot that is in now.
+pub fn unpin(offset: usize, keep: Option<usize>) -> Option<usize> {
+    let mut now = None;
+    with_offset(offset, |window| now = window.unpin(keep));
+    now
 }
 
 /// The item showing in visible slot `slot` of the bag at `offset`.
+///
+/// Out of the bag the game was handed, not out of the store: what the game
+/// has written there this frame reaches the store only the next time it asks
+/// for the bag.
 pub fn item_in_view(offset: usize, slot: usize) -> Option<Item> {
     let registry = REGISTRY.lock().ok()?;
 
     let entry = registry.entries.iter().find(|e| e.offset == offset)?;
-    let index = entry.window.store_index(slot)?;
-    entry.window.store().get(index)
+    entry.read_view().items.get(slot).copied()
 }
 
 /// Brings every store's window back onto its equipped item, if it left it.
@@ -451,6 +491,19 @@ pub fn keep_equipped_visible_all() {
         for entry in registry.entries.iter_mut() {
             entry.sync_for_the_world();
         }
+    }
+}
+
+/// Which part of its store each bag is showing, by address; see
+/// `Window::rows_shown`.
+pub fn rows_shown() -> Vec<(usize, [Option<usize>; ROWS])> {
+    match REGISTRY.lock() {
+        Ok(registry) => registry
+            .entries
+            .iter()
+            .map(|entry| (entry.owner + entry.offset, entry.window.rows_shown()))
+            .collect(),
+        Err(_) => Vec::new(),
     }
 }
 
@@ -476,6 +529,17 @@ pub fn positions() -> Vec<(usize, usize, usize, usize)> {
 // --- Surviving a save and a reload ---
 
 /// Every store as it stands, for writing to the side file.
+///
+/// Called as the game starts filling a save slot, before it copies its own
+/// bags into it (`0x004DDDD0`, called at `0x006138D6`; this runs at
+/// `0x006136D9`). Those bags are brought up to date here. They hold what the
+/// view held the last time the game asked for it, and the game goes on
+/// writing into the view after that: a shot takes a round out
+/// (`0x004DB9C0`), a reload or a Combine tidies the six up (`0x004DA9D0`).
+/// With one character alone nothing may ask for them again before a save
+/// made on the spot. The save then held one version of the six and the
+/// record another, the two did not match on load, and everything outside the
+/// window was dropped.
 pub fn snapshot() -> Vec<(usize, usize, Vec<Item>)> {
     let Ok(mut registry) = REGISTRY.lock() else {
         return Vec::new();
@@ -486,15 +550,18 @@ pub fn snapshot() -> Vec<(usize, usize, Vec<Item>)> {
         .iter_mut()
         .map(|entry| {
             // Take in whatever the game has written since the last accessor
-            // call, so what goes into the file is what the player has now.
-            let bag = entry.read_view();
-            entry.window.read_from(&bag);
+            // call, so what goes into the file is what the player has now,
+            // and hand the game the same six to save.
+            entry.settle();
+            if entry.own_is_ours() {
+                // Safety: the bag was just read there, through the guarded
+                // path, and it is the one this mod last wrote.
+                unsafe { entry.publish_to((entry.owner + entry.offset) as *mut Bag) };
+            }
 
-            // The game is about to write its own bag into the save, and that
-            // is what the record will be matched against on load. So the
-            // position recorded is wherever those six sit in the store, not
-            // where the window happens to be: the two drift apart whenever
-            // the window moved after the last accessor call.
+            // The game's own bag is what the record will be matched against
+            // on load. So the position recorded is wherever those six sit in
+            // the store, whatever the window says.
             //
             // Read through the guarded path: an entry can outlive its owner
             // if the game freed the object without a load in between, and a
@@ -513,6 +580,46 @@ pub fn snapshot() -> Vec<(usize, usize, Vec<Item>)> {
 
     carry_unseen(&mut stores);
     stores
+}
+
+/// Everything the two characters carry, as far as anything here can say: the
+/// stores with what the game last wrote into their views, the game's own two
+/// bags inside `owner`, and the records still waiting for a bag to be asked
+/// for. `None` when any of it could not be read.
+///
+/// An item can be in the answer more than once, and one that has just left a
+/// bag may still be. It is for telling whether an item is gone, and there the
+/// mistake that costs nothing is to say it is not.
+pub fn carried(owner: usize) -> Option<Vec<Item>> {
+    let mut carried = Vec::new();
+    let mut all_of = |bag: Bag| {
+        carried.extend(bag.items);
+        carried.push(bag.personal_item);
+    };
+
+    for offset in crate::hook::accessor::BAG_OFFSETS {
+        all_of(read_bag_guarded(owner + offset)?);
+    }
+
+    let registry = REGISTRY.lock().ok()?;
+    registry.entries.iter().for_each(|entry| all_of(entry.read_view()));
+    carried.extend(registry.entries.iter().flat_map(|entry| entry.window.items_out_of_view()));
+    drop(registry);
+
+    let pending = PENDING.lock().ok()?;
+    carried.extend(
+        pending
+            .iter()
+            .filter(|staged| !staged.applied)
+            .flat_map(|staged| staged.restore.items.iter().copied()),
+    );
+
+    Some(carried)
+}
+
+/// Puts `item` in the store behind `view`, if there is room for it.
+pub fn give(view: *const Bag, item: Item) -> bool {
+    with_view(view, |window| window.receive(item)).unwrap_or(false)
 }
 
 /// Adds the records still waiting for a bag nobody has asked about.
@@ -610,10 +717,6 @@ static PENDING: Mutex<Vec<Staged>> = Mutex::new(Vec::new());
 /// session, and something is staged for seconds after a load at most.
 static PENDING_ANY: AtomicBool = AtomicBool::new(false);
 
-/// Set when a staged restore has matched the game's bag since the last load.
-/// The save module reads this to decide the side file belongs to this save.
-static MATCHED: AtomicBool = AtomicBool::new(false);
-
 /// How long a staged restore keeps trying once its bag has been looked at.
 ///
 /// The gap being bridged is the game copying the save into its bags, which
@@ -654,7 +757,6 @@ struct Staged {
 pub fn stage(restores: Vec<Restore>) {
     if let Ok(mut pending) = PENDING.lock() {
         log_info!("{} store(s) staged for restoring after the load.", restores.len());
-        MATCHED.store(false, Ordering::Relaxed);
         *pending = restores
             .into_iter()
             .map(|restore| Staged {
@@ -673,17 +775,7 @@ pub fn discard_staged() {
     if let Ok(mut pending) = PENDING.lock() {
         pending.clear();
         PENDING_ANY.store(false, Ordering::Release);
-        MATCHED.store(false, Ordering::Relaxed);
     }
-}
-
-/// Whether a staged restore has matched the loaded save yet.
-///
-/// This is the signal that the side file describes the save actually loaded.
-/// The box's contents ride on it: they have no bag in the game to be verified
-/// against, so they are trusted exactly as far as the bags that do.
-pub fn restore_matched() -> bool {
-    MATCHED.load(Ordering::Relaxed)
 }
 
 /// Puts a staged store back, if this bag is one that was waiting for it.
@@ -814,7 +906,6 @@ fn apply_staged(entry: &mut Entry, restored: &Bag, bag_changed: bool) -> bool {
             );
         }
 
-        MATCHED.store(true, Ordering::Relaxed);
         applied = true;
     }
 
@@ -877,6 +968,17 @@ pub fn with_view<R>(view: *const Bag, action: impl FnOnce(&mut Window) -> R) -> 
 /// this module for it.
 pub const VISIBLE_SLOTS: usize = BAG_SIZE;
 
+/// Where a search that found something leaves the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rest {
+    /// Showing what was found. The answer is a slot number, and whoever asked
+    /// is about to use it to reach into the six slots it can see: putting the
+    /// window back would invalidate the very number just returned.
+    OnTheFind,
+    /// Where it was. Whoever asked only wanted to know whether there is one.
+    WhereItWas,
+}
+
 /// Shows the window at each position in turn until `ask` is satisfied.
 ///
 /// This exists because the game answers "is this item in the bag" by walking
@@ -885,14 +987,9 @@ pub const VISIBLE_SLOTS: usize = BAG_SIZE;
 /// several special ids — the window is moved and the game's own answer is
 /// taken. Slower on a miss, and exactly as correct as the original.
 ///
-/// The window is left wherever the answer was found, deliberately: the answer
-/// is a slot number, and the caller is about to use it to reach into the six
-/// slots it can see. Putting the window back would invalidate the very number
-/// just returned.
-///
 /// Returns `None` when the pointer is not one of ours, or when no position
 /// satisfied `ask`; the window is then back where it started.
-pub fn probe_positions(view: *mut Bag, mut ask: impl FnMut() -> i32) -> Option<i32> {
+pub fn probe_positions(view: *mut Bag, rest: Rest, mut ask: impl FnMut() -> i32) -> Option<i32> {
     let mut registry = REGISTRY.lock().ok()?;
 
     let index = registry
@@ -907,6 +1004,7 @@ pub fn probe_positions(view: *mut Bag, mut ask: impl FnMut() -> i32) -> Option<i
 
     let started_at = entry.window.position();
     let candidates: Vec<usize> = entry.window.positions().collect();
+    let mut found = None;
 
     for position in candidates {
         entry.window.set_position(position);
@@ -920,20 +1018,25 @@ pub fn probe_positions(view: *mut Bag, mut ask: impl FnMut() -> i32) -> Option<i
         // 0x0059B8D0. See docs/game-internals.md, "Searching the bag".
         let answer = ask();
 
-        if answer >= 0 {
+        if answer >= 0 && rest == Rest::OnTheFind {
             return Some(answer);
         }
 
         // Whatever the game left in the view during the search is its business
         // and not a change to record, so the bag is re-read rather than kept.
         bag = entry.read_view();
+
+        if answer >= 0 {
+            found = Some(answer);
+            break;
+        }
     }
 
     entry.window.set_position(started_at);
     entry.window.write_into(&mut bag);
     entry.write_view(&bag);
 
-    None
+    found
 }
 
 /// Sends every window back to the first slot.
@@ -1067,6 +1170,52 @@ pub(crate) mod tests {
     /// The bag the game would be handed, asked the way an accessor asks.
     pub(crate) fn view_of(owner: usize, offset: usize) -> *mut Bag {
         unsafe { view_for(owner, offset) }
+    }
+
+    /// The game writes into the six between two looks at the bag. What is in
+    /// view is what it wrote, before the store has heard of it.
+    #[test]
+    fn what_is_in_view_is_what_the_game_sees() {
+        let _turn = serial();
+        let owner = fresh_owner();
+        game_writes(owner, FIRST, &[1, 2, 3, 4, 5, 6]);
+        let view = view_of(owner, FIRST);
+        with_view(view, |window| window.scroll_rows(1));
+
+        assert_eq!(item_in_view(FIRST, 0), Some(item(3)));
+        unsafe { (*view).items[0] = item(9) };
+
+        assert_eq!(item_in_view(FIRST, 0), Some(item(9)));
+        assert_eq!(item_in_view(FIRST, BAG_SIZE), None);
+        assert_eq!(item_in_view(SECOND, 0), None);
+    }
+
+    /// The two scroll together from wherever each was left, so one is through
+    /// before the other, and each answers for itself.
+    #[test]
+    fn each_bag_says_when_it_has_no_more_to_show() {
+        let _turn = serial();
+        let owner = fresh_owner();
+        game_writes(owner, FIRST, &[1, 2, 3, 4, 5, 6]);
+        game_writes(owner, SECOND, &[1, 2, 3, 4, 5, 6]);
+        with_view(view_of(owner, FIRST), |window| window.set_position(4));
+        view_of(owner, SECOND);
+        assert!(!at_the_end(FIRST));
+
+        assert_eq!(scroll_all(1), 2);
+        assert!(at_the_end(FIRST));
+        assert!(!at_the_end(SECOND));
+
+        // Only the second has anywhere to go now.
+        assert_eq!(scroll_all(1), 1);
+        assert!(at_the_end(FIRST));
+        assert!(!at_the_end(SECOND));
+
+        rewind_all();
+        assert!(!at_the_end(FIRST));
+
+        forget_all();
+        assert!(!at_the_end(FIRST), "a bag nobody has asked for");
     }
 
     /// What the store behind a bag holds, asked the way an accessor asks.
@@ -1286,5 +1435,284 @@ pub(crate) mod tests {
         let partner: Vec<_> = saved.iter().filter(|(offset, _, _)| *offset == SECOND).collect();
         assert_eq!(partner.len(), 1);
         assert_eq!(partner[0].2[..2], store(&[21, 22])[..]);
+    }
+
+    // --- What the inventory screen does with a slot number it kept ---
+
+    const HANDGUN: i32 = 3;
+    const HOOKSHOT: i32 = 104;
+    const TAIL: i32 = 180;
+
+    /// The game's "clear this slot" (`0x004DB270`), on the bag it was handed.
+    fn game_clears(view: *mut Bag, slot: usize) {
+        unsafe {
+            let mut bag = read(view);
+            bag.items[slot] = Item::EMPTY;
+            if bag.equipped_index == slot as i32 {
+                bag.equipped_index = -1;
+            }
+            write(view, &bag);
+        }
+    }
+
+    fn id_at(view: *mut Bag, slot: usize) -> i32 {
+        unsafe { read(view) }.items[slot].id
+    }
+
+    /// The report: "I lost a hookshot", "Rebecca loses pistol for some
+    /// reason". The player scrolls to the second page and leaves an item on
+    /// the floor. The game asks "leave this here?" in phase 9 and puts the
+    /// item down in phase 10, from the slot number it kept. The mod took
+    /// phase 9 for the screen closing and brought the window back to the
+    /// weapon, so what went to the floor was whatever sat at the same place
+    /// on the weapon's page.
+    #[test]
+    fn leaving_an_item_leaves_the_one_that_was_chosen() {
+        let _turn = serial();
+        let owner = fresh_owner();
+        let mut menu = crate::hook::panel::tests::FakeMenu::new();
+
+        game_writes(owner, FIRST, &[HANDGUN, 0x10, HOOKSHOT, TAIL, 0x30, 0x31]);
+        unsafe {
+            let own = (owner + FIRST) as *mut Bag;
+            let mut bag = read(own);
+            bag.equipped_index = 0;
+            write(own, &bag);
+        }
+        with_view(view_of(owner, FIRST), |window| {
+            for (index, id) in (6..12).zip([0x40, 0x41, 0x42, 0x43, 0x44, 0x45]) {
+                window.store_mut().set(index, item(id));
+            }
+        });
+
+        // Browsing, scrolled to the second page, on the third slot.
+        menu.phase(2);
+        menu.cursor(2);
+        with_view(view_of(owner, FIRST), |window| window.set_position(6));
+
+        menu.phase(6);
+        assert_eq!(id_at(view_of(owner, FIRST), 2), 0x42);
+
+        // "Leave this here?" stays up for as long as the player takes.
+        menu.phase(9);
+        assert_eq!(id_at(view_of(owner, FIRST), 2), 0x42);
+        assert_eq!(id_at(view_of(owner, FIRST), 2), 0x42);
+
+        // Yes. The game reads the slot again and clears it.
+        menu.phase(10);
+        let view = view_of(owner, FIRST);
+        assert_eq!(id_at(view, 2), 0x42);
+        game_clears(view, 2);
+
+        menu.phase(2);
+        let left = store_ids(owner, FIRST);
+        assert!(!left.contains(&0x42), "the item chosen is the one put down");
+        assert_eq!(left[..4], [HANDGUN, 0x10, HOOKSHOT, TAIL]);
+    }
+
+    /// "Rebecca loses pistol for some reason", the other half. An item used on
+    /// its spot from the second page closes the screen without going through
+    /// "Exit", and taking an item after a look at "Use" does the same. As it
+    /// closes the game asks for the weapon in hand (`0x005D7FA0`), by its slot
+    /// among the six, and puts away what is not there.
+    #[test]
+    fn the_weapon_stays_in_hand_however_the_screen_was_left() {
+        use crate::hook::panel::tests::{FakeMenu, BACK_TO_THE_WORLD};
+
+        let _turn = serial();
+        let (taking, fading, gone) = (2, 6, 7);
+
+        for (screen, closing) in [(fading, BACK_TO_THE_WORLD), (gone, BACK_TO_THE_WORLD), (taking, 0)] {
+            let owner = fresh_owner();
+            let mut menu = FakeMenu::new();
+
+            game_writes(owner, FIRST, &[HANDGUN, 0x10, 0x11, 0x12, 0x13, 0x14]);
+            unsafe {
+                let own = (owner + FIRST) as *mut Bag;
+                let mut bag = read(own);
+                bag.equipped_index = 0;
+                write(own, &bag);
+            }
+
+            // On the second page, with the submenu up.
+            menu.phase(6);
+            view_of(owner, FIRST);
+            with_view(view_of(owner, FIRST), |window| window.set_position(6));
+            assert_eq!(unsafe { read(view_of(owner, FIRST)) }.equipped_index, -1);
+
+            menu.screen(screen, closing);
+            let bag = unsafe { read(view_of(owner, FIRST)) };
+            assert_eq!(bag.equipped_index, 0, "screen {screen}, closing {closing}");
+            assert_eq!(bag.items[0].id, HANDGUN);
+        }
+    }
+
+    // --- A save made after the game last asked for a bag ---
+
+    /// What the game's `organize` (`0x004DA9D0`) leaves in the six it was
+    /// handed: the two-slot items first, each followed by a filler counted 1,
+    /// then the single items, and no hole between them. The slot in hand is
+    /// the one that item is in now (`0x004DAE8B` on).
+    ///
+    /// Panics when they do not fit in six, where the game's own assertion
+    /// (`0x00401F50`) closes it.
+    pub(crate) fn game_organizes(view: *mut Bag) {
+        let mut bag = unsafe { read(view) };
+        let (mut pairs, mut singles) = (Vec::new(), Vec::new());
+
+        for (slot, item) in (0..).zip(bag.items).filter(|(_, item)| !item.is_empty() && item.id != TAIL) {
+            if crate::game::inventory::is_two_slot(item.id) {
+                pairs.extend([(slot, item), (-1, Item { id: TAIL, count: 1 })]);
+            } else {
+                singles.push((slot, item));
+            }
+        }
+
+        pairs.extend(singles);
+        assert!(pairs.len() <= BAG_SIZE, "the game closes here: {:?}", bag.items);
+        if bag.equipped_index != -1 {
+            let now = pairs.iter().position(|&(slot, _)| slot == bag.equipped_index);
+            bag.equipped_index = now.map_or(-1, |slot| slot as i32);
+        }
+        pairs.resize(BAG_SIZE, (-1, Item::EMPTY));
+        bag.items = std::array::from_fn(|slot| pairs[slot].1);
+        unsafe { write(view, &bag) };
+    }
+
+    /// The game copies its own bag into the save, and a load copies it back.
+    fn own_items(owner: usize, offset: usize) -> [Item; BAG_SIZE] {
+        unsafe { read((owner + offset) as *const Bag) }.items
+    }
+
+    /// The report: "lost my grappling hook on the start when I reloaded the
+    /// game". A shot, a reload or a Combine writes into the six after the
+    /// game was handed them, and with one character alone nothing may ask for
+    /// that bag again before a save made on the spot. The game then saved its
+    /// own copy from before, the record described the six from after, and on
+    /// load the two did not match: everything outside the window was dropped,
+    /// and the box with it.
+    #[test]
+    fn a_save_right_after_the_game_last_wrote_the_bag_brings_everything_back() {
+        let _turn = serial();
+        let owner = fresh_owner();
+
+        game_writes(owner, FIRST, &[HANDGUN, 0x10, 0x11, 0x12, 0x13, 0x14]);
+        with_view(view_of(owner, FIRST), |window| {
+            for (index, id) in (6..12).zip([0x40, 0, HOOKSHOT, TAIL, 0x41, 0]) {
+                window.store_mut().set(index, if id == 0 { Item::EMPTY } else { item(id) });
+            }
+            window.set_position(6);
+        });
+
+        // The last question, and what the game does with the answer.
+        game_organizes(view_of(owner, FIRST));
+
+        let saved = snapshot();
+        let in_the_save = own_items(owner, FIRST);
+        let (_, position, items) = &saved[0];
+        assert_eq!(items[*position..*position + BAG_SIZE], in_the_save);
+
+        // The load.
+        let restores = saved
+            .into_iter()
+            .map(|(offset, position, items)| Restore { offset, position, items })
+            .collect();
+        forget_all();
+        stage(restores);
+
+        let back = store_ids(owner, FIRST);
+        for id in [HANDGUN, 0x10, 0x11, 0x12, 0x13, 0x14, 0x40, HOOKSHOT, 0x41] {
+            assert!(back.contains(&id), "{id:#x} did not survive the reload: {back:?}");
+        }
+    }
+
+    // --- What the game does with the bag as soon as a save is loaded ---
+
+    const RIBBON: i32 = 55;
+
+    /// The game's `find_item` over the six it was handed, and then over the
+    /// other pages the way the hook shows them.
+    fn game_finds(view: *mut Bag, id: i32) -> usize {
+        game_looks_for(view, id, Rest::OnTheFind).unwrap_or_else(|| panic!("the game does not find {id}"))
+    }
+
+    fn game_looks_for(view: *mut Bag, id: i32, rest: Rest) -> Option<usize> {
+        let look = || {
+            let six = unsafe { read(view) }.items;
+            six.iter().position(|item| item.id == id).map_or(-1, |slot| slot as i32)
+        };
+        let slot = if look() == -1 { probe_positions(view, rest, look).unwrap_or(-1) } else { look() };
+        usize::try_from(slot).ok()
+    }
+
+    /// The character who holds a shaft key in its lock is asked for it sixty
+    /// times a second (`0x004F33F6`), and so is anybody with the ice pick in
+    /// room 12 of the train (`0x00564BCF`). With the key on the second page
+    /// the window went there and back every time, and for most of each frame
+    /// the game saw nothing in hand.
+    #[test]
+    fn being_asked_whether_something_is_there_moves_nothing() {
+        const KEY: i32 = 0x7F;
+        let _turn = serial();
+        let owner = fresh_owner();
+        game_writes(owner, FIRST, &[HANDGUN, 0x10, 0x11, 0x12, 0x13, 0x14]);
+        unsafe {
+            let own = (owner + FIRST) as *mut Bag;
+            let mut bag = read(own);
+            bag.equipped_index = 0;
+            write(own, &bag);
+        }
+        stage(vec![record(FIRST, &[HANDGUN, 0x10, 0x11, 0x12, 0x13, 0x14, 0x40, 0x41, 0, 0, KEY, 0x42])]);
+        let view = view_of(owner, FIRST);
+        let before = unsafe { read(view) };
+        let everything = store_ids(owner, FIRST);
+
+        assert!(game_looks_for(view, KEY, Rest::WhereItWas).is_some());
+        assert!(unsafe { read(view) } == before, "the view changed");
+        assert!(game_looks_for(view, 0x43, Rest::WhereItWas).is_none());
+        assert!(unsafe { read(view) } == before, "the view changed");
+        assert_eq!(store_ids(owner, FIRST), everything);
+
+        // The routine that takes it away needs to see it.
+        let slot = game_finds(view, KEY);
+        assert_eq!(id_at(view, slot), KEY);
+    }
+
+    /// A save made with an ink ribbon spends it when it is loaded: the bag is
+    /// asked for and searched (`0x0060F1B2`), asked for again, and searched
+    /// once more by the routine that takes one away (`0x004DB910`). The weapon
+    /// is on the first page here, the hookshot and the ribbon on the second,
+    /// and the bag has just been put back from the side file.
+    #[test]
+    fn the_ribbon_spent_on_load_costs_nothing_else() {
+        let _turn = serial();
+        let owner = fresh_owner();
+        let everything = [HANDGUN, 0x10, 0x11, 0x12, 0x13, 0x14, HOOKSHOT, TAIL, 0x40, 0x41, RIBBON, 0x42];
+
+        game_writes(owner, FIRST, &everything[..6]);
+        unsafe {
+            let own = (owner + FIRST) as *mut Bag;
+            let mut bag = read(own);
+            bag.equipped_index = 0;
+            write(own, &bag);
+        }
+        stage(vec![record(FIRST, &everything)]);
+
+        game_finds(view_of(owner, FIRST), RIBBON);
+
+        let view = view_of(owner, FIRST);
+        let slot = game_finds(view, RIBBON);
+        game_clears(view, slot);
+        game_organizes(view);
+
+        let mut left = store_ids(owner, FIRST);
+        let mut expected = everything.map(|id| if id == RIBBON { 0 } else { id }).to_vec();
+        left.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(left, expected);
+
+        // And the weapon is back in hand.
+        let bag = unsafe { read(view_of(owner, FIRST)) };
+        assert_eq!(bag.items[bag.equipped_index as usize].id, HANDGUN);
     }
 }

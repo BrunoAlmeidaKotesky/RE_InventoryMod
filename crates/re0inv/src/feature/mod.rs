@@ -10,12 +10,16 @@
 //! stub of its public surface — `is_open` answering no, `enable` explaining
 //! itself — so the rest of the code neither knows nor cares which build it is.
 
+#[cfg(feature = "itembox")]
+pub mod box_nav;
 #[cfg(feature = "doors")]
 pub mod doors;
 #[cfg(feature = "itembox")]
 pub mod item_box;
 #[cfg(feature = "itembox")]
 pub mod menu;
+#[cfg(any(feature = "expanded", feature = "itembox"))]
+pub mod recovery;
 #[cfg(feature = "saveanywhere")]
 pub mod save_anywhere;
 #[cfg(feature = "itembox")]
@@ -42,9 +46,29 @@ pub mod save_anywhere {
         None
     }
 
-    /// # Safety
-    /// None to uphold: this build does nothing here.
-    pub unsafe fn run_if_requested() {}
+    pub fn is_wanted() -> bool {
+        false
+    }
+
+    pub fn run_if_requested() {}
+}
+
+/// The same for a build that keeps no items of its own and so has none to
+/// give back.
+#[cfg(not(any(feature = "expanded", feature = "itembox")))]
+#[allow(dead_code)] // Which of these are called depends on the other features.
+pub mod recovery {
+    pub fn is_due() -> bool {
+        false
+    }
+
+    pub fn look() {}
+
+    pub fn forget() {}
+
+    pub fn lock_states() -> Vec<(&'static str, &'static str)> {
+        Vec::new()
+    }
 }
 
 /// What the rest of the mod may ask about a box that was not compiled in.
@@ -57,6 +81,7 @@ pub mod save_anywhere {
 pub mod item_box {
     use crate::core::logging::log_warn;
     use crate::game::inventory::{Bag, Item};
+    use crate::store::registry::Rest;
     use crate::store::window::Window;
 
     pub fn is_open() -> bool {
@@ -90,6 +115,13 @@ pub mod item_box {
 
     pub fn set_contents(_items: Vec<Item>) {}
 
+    pub fn deposit(_item: Item) -> bool {
+        false
+    }
+
+    #[cfg(test)]
+    pub(crate) fn switch_off() {}
+
     pub fn item_in_view(_slot: usize) -> Option<Item> {
         None
     }
@@ -106,7 +138,7 @@ pub mod item_box {
         None
     }
 
-    pub fn probe_positions(_view: *const Bag, _ask: impl FnMut() -> i32) -> Option<i32> {
+    pub fn probe_positions(_view: *const Bag, _rest: Rest, _ask: impl FnMut() -> i32) -> Option<i32> {
         None
     }
 }
@@ -173,6 +205,11 @@ pub unsafe fn install_all(#[cfg_attr(not(any(feature = "itembox", feature = "doo
     #[cfg(not(feature = "doors"))]
     if config.doors.skip {
         log_warn!("SkipDoors=1 in the ini, but this build does not include the door skip.");
+    }
+
+    #[cfg(any(feature = "expanded", feature = "itembox"))]
+    if config.recover_items {
+        recovery::enable(addresses);
     }
 
     #[cfg(feature = "saveanywhere")]

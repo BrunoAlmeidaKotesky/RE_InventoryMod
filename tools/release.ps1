@@ -23,12 +23,20 @@
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File tools\release.ps1
 #
+# Packages to try out, before there is a new version number, go elsewhere: what
+# is in dist\ under a published number should be what was published.
+#   powershell -ExecutionPolicy Bypass -File tools\release.ps1 -Out target\dev
+#
 # Then, to publish (asks nothing, uploads dist\*.zip to a tagged release):
 #   gh release create v<version> dist\*.zip --title "..." --notes-file <notes>
 
 param(
     [string]$Target = 'i686-pc-windows-gnu',
-    [string]$Toolchain = '+stable-i686-pc-windows-gnu'
+    [string]$Toolchain = '+stable-i686-pc-windows-gnu',
+
+    # Only dist is emptied first. Anywhere else, files are written over.
+    [ValidatePattern('^(dist|target\\\w[\w-]*)$')]
+    [string]$Out = 'dist'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -48,9 +56,9 @@ Set-Location $repo
 
 $version = (Select-String -Path 'crates\re0inv\Cargo.toml' -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
 
-$dist = Join-Path $repo 'dist'
-if (Test-Path $dist) { Remove-Item $dist -Recurse -Force }
-New-Item -ItemType Directory -Path $dist | Out-Null
+$dist = Join-Path $repo $Out
+if ($Out -eq 'dist' -and (Test-Path $dist)) { Remove-Item $dist -Recurse -Force }
+New-Item -ItemType Directory -Path $dist -Force | Out-Null
 
 $variants = @(
     @{
@@ -89,11 +97,16 @@ $variants = @(
         Name = 'RE0-SaveAnywhere'
         Features = 'saveanywhere'
         Ini = @{ Slots = 6; ItemBox = 0; SkipDoors = 0; SaveAnywhere = 1 }
-        Blurb = 'Save anywhere: press F5, or click both sticks together, and the save screen opens. No typewriter, no ink ribbon.'
-        BlurbPt = 'Salvar em qualquer lugar: aperte F5, ou clique os dois analogicos juntos, e a tela de save abre. Sem maquina de escrever, sem fita.'
+        Blurb = 'Save anywhere: press F5, or click both sticks together, and the save screen opens. No typewriter and no ink ribbon needed.'
+        BlurbPt = 'Salvar em qualquer lugar: aperte F5, ou clique os dois analogicos juntos, e a tela de save abre. Nao precisa de maquina de escrever nem de fita.'
         Messages = $false
     }
 )
+
+# Panic messages and debug info name every source file by its full path, and
+# with it the account of whoever built the package. These go on top of the
+# flags in .cargo\config.toml; RUSTFLAGS would replace those.
+$plainPaths = "target.$Target.rustflags=['--remap-path-prefix=$($env:USERPROFILE)=~', '--remap-path-prefix=$repo=.']"
 
 $iniTemplate = Get-Content (Join-Path $repo 're0inv.ini') -Raw
 $loader = Get-AsiLoader
@@ -103,7 +116,7 @@ foreach ($variant in $variants) {
     Write-Host "Building $name ($($variant.Features))..." -ForegroundColor Cyan
 
     & cargo $Toolchain build -q --release --target $Target -p re0inv `
-        --no-default-features --features $variant.Features
+        --no-default-features --features $variant.Features --config $plainPaths
     if ($LASTEXITCODE -ne 0) { throw "$name build failed (exit $LASTEXITCODE)" }
 
     $stage = Join-Path $dist $name
@@ -145,15 +158,24 @@ On the first launch the mod writes the typewriter prompt's text files
 modified, so verifying the game files on Steam reports nothing." })
 
 HOW TO USE
-- Inventory: with the cursor on the bottom row, press down again to scroll.
+$(if ($variant.Features -match 'expanded|itembox') { "- Inventory: with the cursor on the bottom row, press down again to scroll.
   The right stick click and Page Up / Page Down also scroll.
-- Item box: use a typewriter and pick the new choice on its prompt. Move
-  items with Exchange, both ways. Home or a left stick click also opens it
-  near a typewriter.
-- Combine: the first item's row stays on screen while the rest scrolls, so
+" })$(if ($variant.Features -match 'itembox') { "- Item box: use a typewriter and pick the new choice on its prompt. With
+  the cursor on an item (or on an empty slot, to take something out), press
+  left to walk into the box and confirm on a slot there to swap the two.
+  Right on the box's right edge, or cancel, walks back. Exchange does the
+  same and still works. Home or a left stick click also opens the box near
+  a typewriter.
+" })$(if ($variant.Features -match 'expanded|itembox') { "- Combine: the first item's row stays on screen while the rest scrolls, so
   the second item can be on any page.
-$(if ($variant.Features -match 'saveanywhere') { "- Save anywhere: press F5, or click both sticks together, and the save
-  screen opens. No ink ribbon. SaveAnywhere=0 in re0inv.ini turns it off.
+- Lost items: if something the story needs goes missing (the hookshot, a key,
+  a gun there is only one of), it comes back after some seconds of walking
+  around. What you left on a floor stays there. RecoverItems=0 turns it off.
+" })$(if ($variant.Features -match 'saveanywhere') { "- Save anywhere: press F5, or click both sticks together, and the save
+  screen opens. No ink ribbon needed; if you carry one, the game takes it as
+  it does at a typewriter. SaveAnywhere=0 in re0inv.ini turns it off.
+" })$(if ($variant.Features -match 'doors') { "- Doors: nothing to press. SkipDoors=0 in re0inv.ini brings the animation
+  back.
 " })$(if ($variant.Features -ne 'doors') { "- Backups: the mod keeps copies of your save in the re0inv_backups folder.
   If an item disappears, close the game and copy the two files from the
   folder of your choice back: data0.bin to Steam's userdata folder for this
@@ -194,15 +216,24 @@ escrever (msg_*_inv.arc) a partir dos seus proprios arquivos. Os originais
 nunca sao modificados; verificar os arquivos na Steam nao acusa nada." })
 
 COMO USAR
-- Inventario: com o cursor na ultima fileira, aperte para baixo de novo para
+$(if ($variant.Features -match 'expanded|itembox') { "- Inventario: com o cursor na ultima fileira, aperte para baixo de novo para
   rolar. Clique do analogico direito e Page Up / Page Down tambem rolam.
-- Bau de itens: use uma maquina de escrever e escolha a opcao nova na
-  mensagem dela. Mova itens com o Exchange, nos dois sentidos. Home ou clique
-  do analogico esquerdo tambem abre perto de uma maquina.
-- Combine: a fileira do primeiro item fica na tela enquanto o resto rola,
+" })$(if ($variant.Features -match 'itembox') { "- Bau de itens: use uma maquina de escrever e escolha a opcao nova na
+  mensagem dela. Com o cursor num item (ou num slot vazio, para tirar algo
+  do bau), aperte para a esquerda para entrar no bau e confirme num slot de
+  la para trocar os dois. Direita na borda direita do bau, ou cancelar,
+  volta. O Exchange faz o mesmo e continua funcionando. Home ou clique do
+  analogico esquerdo tambem abre o bau perto de uma maquina.
+" })$(if ($variant.Features -match 'expanded|itembox') { "- Combine: a fileira do primeiro item fica na tela enquanto o resto rola,
   entao o segundo item pode estar em qualquer pagina.
-$(if ($variant.Features -match 'saveanywhere') { "- Salvar em qualquer lugar: aperte F5, ou clique os dois analogicos juntos,
-  e a tela de save abre. Sem fita. SaveAnywhere=0 no re0inv.ini desliga.
+- Item perdido: se sumir algo que a historia precisa (o hookshot, uma chave,
+  uma arma que so existe uma), ele volta depois de alguns segundos andando. O
+  que voce deixou no chao continua la. RecoverItems=0 desliga.
+" })$(if ($variant.Features -match 'saveanywhere') { "- Salvar em qualquer lugar: aperte F5, ou clique os dois analogicos juntos,
+  e a tela de save abre. Nao precisa de fita; se voce tiver uma, o jogo gasta
+  como na maquina de escrever. SaveAnywhere=0 no re0inv.ini desliga.
+" })$(if ($variant.Features -match 'doors') { "- Portas: nada para apertar. SkipDoors=0 no re0inv.ini traz a animacao de
+  volta.
 " })$(if ($variant.Features -ne 'doors') { "- Backups: o mod guarda copias do seu save na pasta re0inv_backups. Se um
   item sumir, feche o jogo e copie de volta os dois arquivos da pasta que
   escolher: data0.bin para a pasta userdata da Steam deste jogo,
@@ -227,7 +258,7 @@ Configuracoes em re0inv.ini. Mod=0 desativa sem desinstalar.
     Set-Content (Join-Path $stage 'README.txt') -Value $readme -Encoding utf8
 
     $zip = Join-Path $dist "$name-v$version.zip"
-    Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
+    Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -Force
     Write-Host ("Packaged {0} ({1:N0} bytes)" -f $zip, (Get-Item $zip).Length) -ForegroundColor Green
 }
 

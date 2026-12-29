@@ -196,6 +196,16 @@ fn startup() {
         hook::accessor::set_partner_unseen(true);
     }
 
+    #[cfg(feature = "itembox")]
+    if config.debug.probe {
+        feature::item_box::allow_anywhere(true);
+    }
+
+    #[cfg(any(feature = "expanded", feature = "itembox", feature = "saveanywhere"))]
+    if config.debug.probe {
+        hook::panel::allow_layout_file(true);
+    }
+
     log_info!("Initialization complete.");
 
     // Takes over this thread; nothing runs after it. It always runs, because
@@ -295,7 +305,9 @@ fn lock_states() -> Vec<(&'static str, &'static str)> {
     let mut states = vec![("log", logging::lock_state())];
     states.extend(store::registry::lock_states());
     states.extend(hook::panel::lock_states());
+    states.extend(core::input::lock_states());
     states.extend(feature::item_box::lock_states());
+    states.extend(feature::recovery::lock_states());
     #[cfg(any(feature = "expanded", feature = "itembox", feature = "saveanywhere"))]
     states.extend(save::lock_states());
     states

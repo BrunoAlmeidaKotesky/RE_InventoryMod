@@ -27,6 +27,9 @@ const SECOND_BAG_IDS: [i32; 2] = [5, 7];
 const FIRST_BAG_OFFSET: usize = 0x20;
 const SECOND_BAG_OFFSET: usize = 0x60;
 
+/// Where the two bags are in the object that holds them.
+pub const BAG_OFFSETS: [usize; 2] = [FIRST_BAG_OFFSET, SECOND_BAG_OFFSET];
+
 /// What the originals return for an id they do not recognise.
 const NO_BAG: usize = 0;
 
@@ -287,19 +290,21 @@ fn note_partner(answered: bool) {
 
 /// What waits for a moment on the game's own thread with no lock held.
 ///
-/// An accessor is that moment: the game calls one at least once per drawn
-/// frame, and by the end of it the store's lock has been released. A redraw
-/// asked for by the polling thread happens here, and so does opening the save
-/// screen; doing either from the polling thread would be touching the game's
-/// objects while the game is using them.
+/// An accessor is that moment while the inventory is up: the game calls one
+/// at least once per drawn frame, and by the end of it the store's lock has
+/// been released. The redraw a scroll on the polling thread calls for happens
+/// here; doing it from the polling thread would be touching the game's objects
+/// while the game is using them. Out of the inventory the moment is
+/// `hook::frame`'s.
 fn on_the_games_thread() {
     // Safety: accessors are only reached through the detours over the game's
     // own functions, so this is the game's thread, and both callees check
     // what they were given before acting on it.
     unsafe {
-        crate::hook::panel::redraw_if_requested();
-        crate::feature::save_anywhere::run_if_requested();
+        crate::hook::panel::redraw_if_needed();
+        crate::hook::panel::tick_lines();
     }
+    crate::hook::frame::stand_in();
 }
 
 /// Works out which bag was asked for, and answers with this mod's view of it.
@@ -441,11 +446,125 @@ fn played_id() -> Option<i32> {
     Some(unsafe { thiscall0(addresses.character_id, character) } as i32)
 }
 
+/// The view the game is handed for this character's bag, for hooks that are
+/// given a character id where the accessors are given the owner.
+///
+/// The owner is read from the global the game itself reads before calling
+/// the by-id accessor (`mov ecx, [0xDCBF44]` at `0x005AF2C0`).
+pub fn view_of_character(character_id: i32) -> Option<*mut crate::game::inventory::Bag> {
+    let addresses = addresses()?;
+    let owner = crate::debug::memory::read_i32(addresses.bag_owner_holder)? as u32 as usize;
+    view_of_character_in(owner, character_id)
+}
+
+/// The same, for a routine that was handed the owner itself.
+pub fn view_of_character_in(owner: usize, character_id: i32) -> Option<*mut crate::game::inventory::Bag> {
+    let offset = offset_for_id(character_id)?;
+
+    if owner == 0 || !owner.is_multiple_of(4) {
+        return None;
+    }
+
+    // Safety: the same owner and offset the by-id accessor would be asked for.
+    let view = unsafe { registry::view_for(owner, offset) };
+    (!view.is_null()).then_some(view)
+}
+
+/// Where the played character's own bag is in the game's memory, which is
+/// how the registry tells one store from another.
+pub fn played_bag_address() -> Option<usize> {
+    let addresses = addresses()?;
+    let offset = played_offset()?;
+
+    let owner = crate::debug::memory::read_i32(addresses.bag_owner_holder)? as u32 as usize;
+    (owner != 0).then_some(owner + offset)
+}
+
+/// The view the game is handed for the partner's bag, or `None` when there
+/// is no partner. Calls into the game, so only from the game's own thread.
+pub fn view_of_partner() -> Option<*mut crate::game::inventory::Bag> {
+    view_of(addresses()?.partner_character)
+}
+
+/// The same for the character being played.
+#[cfg(any(feature = "expanded", feature = "itembox"))]
+pub fn view_of_played() -> Option<*mut crate::game::inventory::Bag> {
+    view_of(addresses()?.played_character)
+}
+
+fn view_of(character_getter: usize) -> Option<*mut crate::game::inventory::Bag> {
+    let addresses = addresses()?;
+
+    let owner = crate::debug::memory::read_i32(addresses.bag_owner_holder)? as u32 as usize;
+    if owner == 0 || !owner.is_multiple_of(4) {
+        return None;
+    }
+
+    let offset = bag_offset(owner, character_getter, &addresses)?;
+
+    // Safety: the same owner and offset the accessor itself would answer with.
+    let view = unsafe { registry::view_for(owner, offset) };
+    (!view.is_null()).then_some(view)
+}
+
+/// Whether the game would count this character's items at all.
+///
+/// `0x005AF2C0` answers zero when the word at `+0x1030` of the character is
+/// not positive (`0x00522DF0` is `mov eax, [ecx+0x1030]`): the played
+/// character when the id is theirs, the partner otherwise. `None` when that
+/// character cannot be reached.
+///
+/// Calls into the game, so only from the game's own thread.
+pub fn character_counts(character_id: i32) -> Option<bool> {
+    const OFFSET_COUNTED_WHILE_POSITIVE: usize = 0x1030;
+
+    let addresses = addresses()?;
+
+    // Safety: the global is written by the game and read the same way here as
+    // in the routine being mirrored.
+    let holder = unsafe { (addresses.character_holder as *const usize).read_volatile() };
+    if holder == 0 {
+        return None;
+    }
+
+    let getter = if played_id()? == character_id {
+        addresses.played_character
+    } else {
+        addresses.partner_character
+    };
+
+    let character = unsafe { thiscall0(getter, holder) };
+    if character == 0 {
+        return None;
+    }
+
+    crate::debug::memory::read_i32(character + OFFSET_COUNTED_WHILE_POSITIVE).map(|value| value > 0)
+}
+
+/// The object the two bags live in right now, read from the game's global.
+/// Zero when the game has none; `None` when the addresses are not known, or
+/// the global cannot be read.
+pub fn current_owner() -> Option<usize> {
+    let holder = addresses()?.bag_owner_holder;
+    crate::debug::memory::read_i32(holder).map(|owner| owner as u32 as usize)
+}
+
 /// The bag offset of the character being played, for code that has to know
 /// which of the two stores the screen's own selection is over.
 pub fn played_offset() -> Option<usize> {
+    #[cfg(test)]
+    if let offset @ 1.. = PLAYED_IN_TESTS.load(std::sync::atomic::Ordering::Relaxed) {
+        return Some(offset);
+    }
+
     offset_for_id(played_id()?)
 }
+
+/// Whose turn it is where there is no game to ask, or zero. For tests that
+/// hold the registry's `serial` turn, which put it back.
+#[cfg(test)]
+pub(crate) static PLAYED_IN_TESTS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 
 /// The bag offset of the character not being played: the other of the two.
 pub fn partner_offset() -> Option<usize> {

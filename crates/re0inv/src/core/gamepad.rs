@@ -6,11 +6,9 @@
 //! that is optional. So it is looked up at runtime and simply absent if it is
 //! not there.
 //!
-//! This reads the controller directly rather than going through the game's own
-//! input handling. That is the cruder of the two options: it does not respect
-//! the player's button bindings, and it does not know whether a menu is even
-//! open. Doing it properly means hooking the game's input, which needs an
-//! understanding of the menu that this project does not have yet.
+//! Only the two stick clicks are acted on, which the game's menus have no use
+//! for. What they do have a use for is taken from the game itself
+//! (`hook/edge.rs`), which knows what the screen is doing.
 
 use std::ffi::c_void;
 
@@ -26,14 +24,9 @@ const ERROR_DEVICE_NOT_CONNECTED: u32 = 1167;
 /// Controllers XInput can report on.
 const MAX_PADS: u32 = 4;
 
-/// Thumbstick clicks. The shoulder buttons are already spoken for in this
-/// game, and a scroll binding that fights an existing one is worse than none.
-/// Down on the d-pad. Up is deliberately not used: the game already moves to
-/// the tabs above the panel when the top row is pressed against.
-pub const BUTTON_DPAD_DOWN: u16 = 0x0002;
-
 /// Clicking the right stick. Scrolls a row regardless of where the selection
-/// is, as a way through the list that does not depend on reading the cursor.
+/// is. The shoulder buttons are already spoken for in this game, and a binding
+/// that fights an existing one is worse than none.
 pub const BUTTON_RIGHT_THUMB: u16 = 0x0080;
 
 /// Clicking the left stick. Shows the item box, the pair to the key that does
@@ -89,27 +82,6 @@ impl Controller {
 
         log_debug!("No XInput library found; controller input is off.");
         None
-    }
-
-    /// How far the left stick is pushed vertically, on any connected pad.
-    ///
-    /// Reported so the stick works for menu navigation the way the d-pad does;
-    /// the game accepts either.
-    pub fn left_stick_y(&self) -> i16 {
-        let mut furthest = 0i16;
-
-        for pad in 0..MAX_PADS {
-            let mut state = State::default();
-            if unsafe { (self.get_state)(pad, &mut state) } == ERROR_DEVICE_NOT_CONNECTED {
-                continue;
-            }
-
-            if state.gamepad.thumb_ly.unsigned_abs() > furthest.unsigned_abs() {
-                furthest = state.gamepad.thumb_ly;
-            }
-        }
-
-        furthest
     }
 
     /// Buttons held on any connected controller.

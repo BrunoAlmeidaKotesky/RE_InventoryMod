@@ -13,10 +13,11 @@ of them or only the one you want.
   the series.
 - **Door skip**: removes the door animation between rooms.
 - **Save anywhere**: a key opens the save screen wherever you are, with no
-  typewriter and no ink ribbon.
+  typewriter and no ink ribbon needed.
 
 The mod also keeps backups of your save on its own, so a lost item can be
-brought back.
+brought back. And if something the story needs goes missing, it notices and
+gives it back to you.
 
 Nothing in the game folder gets replaced. The extra slots and the box are
 saved in a separate file next to the game (`re0inv_saves.bin`) and the game's
@@ -57,24 +58,40 @@ no original file is touched.
 
 **Scrolling the inventory.** With the cursor on the bottom row, press down
 once more and the panel scrolls. Clicking the right stick, or Page Up / Page
-Down on keyboard, scroll too. It wraps around at the end.
+Down on keyboard, scroll too. It wraps around at the end. A small counter
+next to the panel, like `7-12 / 12`, says which slots you are looking at.
 
 **Item box.** Use a typewriter and there is a new option in its prompt. The
-box opens where the partner's inventory usually is, and you move things with
-Exchange in either direction. If you are next to a typewriter with the
-inventory open, Home (or clicking the left stick) also opens it. It closes
-when you close the inventory.
+box opens on the left, where the partner's inventory usually is, under the
+title ITEM BOX and its own counter. To move something, put the cursor on it
+(or on an empty slot, to take something out) and press left: the cursor
+walks into the box, and confirming on a slot there swaps the two. Press
+right on the box's right edge, or cancel, to walk back. The Exchange command
+does the same thing and still works. If you are next to a typewriter with
+the inventory open, Home (or clicking the left stick) also opens the box. It
+closes when you close the inventory.
 
 **Combine.** The row with the first item you picked stays on screen while
 the rest scrolls, so the second item can be on any page.
 
-**Save anywhere.** Press F5, or click both sticks of a controller at the same
-time, and the game's own save screen opens. It only answers while you are
-walking around in control: not during a door, a message or the inventory. No
-ink ribbon is used. `SaveAnywhere=0` in `re0inv.ini` turns it off, and
-`SaveKey` changes the key. The game only has
-names for rooms with a typewriter, so the entry in the save list is labelled
-with the save room you are in, or the last one you were in.
+**Save anywhere.** Press F5, or click both sticks of a controller at the
+same time, and the game's own save screen opens. It only answers while you
+are walking around in control: not during a door, a message, a scene or the
+inventory, and not while a countdown is running. It works without an ink
+ribbon; if you carry one, the game takes it after the save, as it does at a
+typewriter. `SaveAnywhere=0` in `re0inv.ini` turns it off, and `SaveKey`
+changes the key. The game only has names for rooms with a typewriter, so the
+entry in the save list is labelled with the save room you are in, or the
+last one you were in.
+
+**Lost story items.** The hookshot, the keys, the tablets, the guns there is
+only one of: if you have had one, still need it, and it is nowhere (nobody
+carries it, it is not in the box and not on any floor), it comes back after
+some seconds of walking around. It goes to whoever you are playing, or to the
+item box when there is no room, or to your partner. An item you left
+somewhere stays where you left it, and one the story already used does not
+come back. `RecoverItems=0` turns this off. It is in the bundle and in the
+inventory and item box packages.
 
 **Settings** are in `re0inv.ini`. Every setting has a comment next to it.
 `Mod=0` turns everything off without uninstalling.
@@ -90,8 +107,11 @@ and says nothing about it. It has no per-file exception; the mod only loads
 with it turned off (Windows Security > App & browser control > Smart App
 Control). That is your call to make, not something the mod can work around.
 
-**Items vanish when you reload:** check that `scripts\re0box.asi` is not in
-the game folder. The two mods cannot run together.
+**Items vanish:** update to 1.5.1 or later first. Older versions could lose
+items when a save was loaded or when one was left on the floor. A save that
+already lost something the story needs gets it back. If it still happens,
+check that `scripts\re0box.asi` is not in the game folder; the two mods
+cannot run together.
 
 If the game freezes, don't close it right away. Give it about 15 seconds:
 the mod notices the freeze and writes `re0inv_hang.dmp` and
@@ -106,7 +126,8 @@ The mod keeps copies of your save in `re0inv_backups`, inside the game folder:
 one from when the game was started and one after each save, the last ten by
 default. Each is a folder named by date and time with two files in it.
 
-If an item goes missing:
+Items the story needs come back by themselves. For anything else that goes
+missing:
 
 1. Close the game.
 2. Pick the folder from before it went missing.
@@ -149,7 +170,7 @@ rustup target add i686-pc-windows-gnu
 tools\build.ps1
 ```
 
-`tools\release.ps1` produces the four zips. Notes on the game's internals
+`tools\release.ps1` produces the zips. Notes on the game's internals
 (addresses, structures, what reverse engineering turned up) are in
 [docs/](docs/).
 

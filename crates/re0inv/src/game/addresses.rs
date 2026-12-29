@@ -41,11 +41,34 @@ pub struct Addresses {
     /// `0x004DB086`), each followed by `cmp eax, 2`. Only these may have the
     /// store packed to make the pair fit.
     pub two_slot_count_empty_callers: [usize; 2],
+    /// Return addresses of the other two calls to `bag_count_empty`, both in
+    /// the exchange handler: `call` at `0x005E41F7` for the bag of whoever is
+    /// played, then at `0x005E4204` for the partner's. At both, `ebx` and
+    /// `esi` still hold the ids of the items chosen on the two sides, in that
+    /// order (`0x005E4053`, `0x005E405E`).
+    pub exchange_count_empty_callers: [usize; 2],
     /// `mov [edi+0x2B8], eax` in the menu state machine: confirming an item
     /// saves the cursor for the action submenu. Six bytes, replaced whole.
     pub menu_confirm_save: usize,
     /// The instruction after it.
     pub menu_confirm_continue: usize,
+    /// `mov eax, [edi+0x294]` in the item list's routine: the phase is read
+    /// here every frame, once the keys are known and before any of them acts.
+    pub menu_read_phase: usize,
+    /// The instruction after it.
+    pub menu_read_phase_continue: usize,
+    /// `lea esi, [edi+0x3F4]` in the same routine: the keys have acted, and
+    /// from here on the panel is made to show it.
+    pub menu_show_selection: usize,
+    /// The instruction after it.
+    pub menu_show_selection_continue: usize,
+    /// The `jge` that ends a step down from the bottom row, leading to
+    /// `menu_show_selection`, once for each of the three selections below.
+    pub menu_no_row_below: [usize; 3],
+    /// `cmp eax, 1` near the end of a step down, once for each selection the
+    /// screen keeps: the list's, the second item's of a Combine, and the one
+    /// in the partner's half. `eax` is how many slots the item there takes.
+    pub menu_step_down: [usize; 3],
     /// `int __thiscall(Bag*, int id)` - slot holding an item, or -1.
     ///
     /// Every question the game asks about what the player is carrying comes
@@ -54,6 +77,10 @@ pub struct Addresses {
     pub bag_find_item: usize,
     /// The fourth instruction of that function, where its prologue ends.
     pub bag_find_item_continue: usize,
+    /// Where the call in the routine that takes an item away (`0x004DB910`)
+    /// returns to. Outside the screen it is the only one of the ten callers
+    /// that goes on to use the slot: the others compare the answer with -1.
+    pub find_item_slot_user: usize,
     /// `bool __thiscall(Bag*, int id, int amount)` - whether the piles of
     /// that item among the six slots have room for the whole amount. Asked
     /// only by the slot-finding helper `0x004DAFB0` (`call` at `0x004DB0A4`),
@@ -63,6 +90,59 @@ pub struct Addresses {
     pub bag_can_stack: usize,
     /// The fourth instruction of that function: `mov edi, ecx`.
     pub bag_can_stack_continue: usize,
+    /// `bool __thiscall(Bag*)` - whether the six slots hold ammunition for the
+    /// equipped weapon. Starts `push ecx; push ebx; push esi; push edi;
+    /// mov edi, ecx`, six bytes. Called from the player's code at
+    /// `0x004EFFA9`, `0x004F75E2`, `0x004F7EAB` and `0x004F8597`.
+    pub bag_has_ammo: usize,
+    /// The instruction after those five.
+    pub bag_has_ammo_continue: usize,
+    /// `bool __thiscall(Bag*)` - reloads the equipped weapon from the six slots:
+    /// gathers the piles of its ammunition, fills it to what `0x004DC880`
+    /// says it holds, clears emptied slots and runs `organize`. Starts
+    /// `sub esp, 0x2C; push ebx; mov ebx, ecx`, six bytes. One caller,
+    /// `0x0050595C`.
+    pub bag_load_ammo: usize,
+    /// The instruction after those three.
+    pub bag_load_ammo_continue: usize,
+    /// `void __thiscall(Bag*, int moved_to[6])` - tidies the six slots: clears
+    /// fillers and what is used up, lays the two-slot items first and the
+    /// single ones after them, and answers where each slot went, or -1. Asserts
+    /// that all of it fits. Starts `sub esp, 0x3C; push ebx; mov ebx,
+    /// [esp+0x44]`, eight bytes. Fifteen callers, each right after changing
+    /// something in a bag.
+    pub bag_organize: usize,
+    /// The instruction after those three: `push ebp`.
+    pub bag_organize_continue: usize,
+    /// `int __stdcall(character_id, item_id)` - the total count of an item in
+    /// a character's six slots, or zero outright when the character's word at
+    /// `+0x1030` is not positive. Starts `mov ecx, [0xDCBF44]`, six bytes.
+    /// Called at `0x005AF9E4` (character 2, item `0x5B`) and `0x005AF9F5`
+    /// (character 5, item `0x5A`).
+    pub count_item: usize,
+    /// The instruction after that one.
+    pub count_item_continue: usize,
+    /// `int __thiscall(owner, character_id, item_id)` - the same count taken
+    /// from `owner+0x20` or `+0x60` directly. Starts `sub esp, 8; push ebx;
+    /// push esi`, five bytes. Called from `0x004DD860` (which adds the blue
+    /// charms of character 5 and the green of character 2, and is compared
+    /// with 100 at `0x00403936`), and at `0x004039BD` and `0x004039ED`.
+    pub owner_count_item: usize,
+    /// The instruction after those three.
+    pub owner_count_item_continue: usize,
+    /// `void()` - equips the partner with a handgun from their six slots:
+    /// item 3 if one is there, else item 4. Case 13 of the dispatcher at
+    /// `0x00583260`. Starts `mov ecx, [0xDCBF44]`, six bytes.
+    pub partner_equip_handgun: usize,
+    /// The instruction after that one.
+    pub partner_equip_handgun_continue: usize,
+    /// Global holding the object the two bags live in, at `+0x20` and `+0x60`:
+    /// what the game loads into `ecx` before calling the by-id accessor.
+    pub bag_owner_holder: usize,
+    /// Table of dwords indexed by item id: zero for an item that takes no
+    /// ammunition, otherwise the ammunition's item id less `0x1F`
+    /// (`mov ebx, [eax*4+0xCC6918]; add ebx, 0x1F` at `0x004DB200`).
+    pub ammo_table: usize,
 
     /// `Bag* __thiscall(owner)` - the played character's bag. Called by the
     /// panel drawing code every frame, which makes it the one that matters.
@@ -87,6 +167,16 @@ pub struct Addresses {
     pub draw_panels: usize,
     /// The instruction after those three.
     pub draw_panels_continue: usize,
+    /// `void __thiscall(widget, bool)` - shows or hides one widget of a screen:
+    /// sets or clears bit 0 of `[widget+0x54]`. Starts `push esi; mov esi, ecx;
+    /// mov cl, [esp+8]`. The inventory screen calls it at `0x005E783B` and
+    /// around, on the widgets it keeps from `+0x408` to `+0x458`.
+    pub widget_set_visible: usize,
+    /// `void* __cdecl()` - makes a `cGUIObjText`: `0x180` bytes from the GUI
+    /// allocator, then the constructor `0x008964D0`.
+    pub gui_text_factory: usize,
+    /// The vtable that constructor sets. Slot 23 is "set the text".
+    pub gui_text_vtable: usize,
 
     // --- Door transition, all inside sDoorLoad::update at 0x00552300 ---
 
@@ -161,6 +251,24 @@ pub struct Addresses {
     /// The first instruction past the whole check, where both item ids are
     /// still in `ebx` and `esi` and nothing is pending on the stack.
     pub exchange_partner_skip: usize,
+    /// `test ebx, 0x80080`, six bytes: "left" in the browsing handler. What
+    /// follows either wraps inside the six (`0x005E2185`, when the screen's
+    /// mode is 3) or steps from the left column onto the personal item
+    /// (`0x005E2224`).
+    pub menu_browse_left: usize,
+    /// The exchange command's handler, reached through the submenu's table at
+    /// `0x005E57D8` (entry 5): checks `+0x28B`, shows the partner half, zeroes
+    /// `+0x2BC` and sets phase 7.
+    pub menu_enter_exchange: usize,
+    /// `mov dword ptr [edi+0x294], 6`, ten bytes: back to the submenu, from
+    /// the partner half (`0x005E3BA2`, `0x005E3BB3`) and from choosing a
+    /// second item (`0x005E4BE8`, `0x005E4BF9`).
+    pub menu_exchange_cancel: usize,
+    /// `void __thiscall(menu)` - called by the game before it sets phase 2
+    /// after an exchange (`0x005E4440`) and when a submenu is cancelled.
+    pub menu_leave_exchange: usize,
+    /// `test ebx, 0x20020`, six bytes: "right" in the partner half's handler.
+    pub menu_exchange_right: usize,
 
     // --- Saving and loading ---
 
@@ -188,7 +296,7 @@ pub struct Addresses {
     /// The five globals the message routine `0x0054F620` consults, in its
     /// order (`0x0054F7C9` to `0x0054F89F`), before it puts a prompt on
     /// screen. Each holds an object or null; what each object is has not
-    /// been named. The fields read are listed in `feature::save_anywhere`.
+    /// been named. The fields read are listed in `game::play`.
     pub prompt_guards: [usize; 5],
     /// `void __thiscall(phases)` - runs the room manager's phases for one
     /// frame: applies the one asked for, then calls the current one. Reached
@@ -198,6 +306,16 @@ pub struct Addresses {
     pub room_phases_run: usize,
     /// The instruction after those three, where a trampoline rejoins it.
     pub room_phases_run_continue: usize,
+    /// Global holding the table of everything placed in the world, 1256
+    /// entries of `0x5C` bytes from `+0x28`. See `game::world`.
+    pub object_table_holder: usize,
+    /// Global holding the story flags, bits from `+0x20` (`0x0059B8D0` reads
+    /// one, `0x0059BD50` sets one).
+    pub story_flags_holder: usize,
+    /// Global holding what is being played, the story or Leech Hunter, at
+    /// `+0x5C` (`0x00A885B0` answers `ecx+0x50`, and its callers compare
+    /// `[eax+0xC]` with 1).
+    pub game_data_holder: usize,
     /// `bool __thiscall(inventory)` - readies the inventory screen. Called
     /// before the phase is set, and answers whether it may be opened at all.
     pub prepare_inventory: usize,
@@ -231,12 +349,34 @@ const JAN_2025: Addresses = Addresses {
     two_slot_first_empty_callers: [0x004D_B56D, 0x004D_B097],
     single_first_empty_caller: 0x004D_B0C1,
     two_slot_count_empty_callers: [0x004D_B561, 0x004D_B08B],
+    exchange_count_empty_callers: [0x005E_41FC, 0x005E_4209],
     menu_confirm_save: 0x005E_382B,
     menu_confirm_continue: 0x005E_3831,
+    menu_read_phase: 0x005E_1E8E,
+    menu_read_phase_continue: 0x005E_1E94,
+    menu_show_selection: 0x005E_510E,
+    menu_show_selection_continue: 0x005E_5114,
+    menu_no_row_below: [0x005E_20E2, 0x005E_4CD5, 0x005E_3CA5],
+    menu_step_down: [0x005E_213C, 0x005E_4D2F, 0x005E_3D2D],
     bag_find_item: 0x004D_B130,
     bag_find_item_continue: 0x004D_B135,
+    find_item_slot_user: 0x004D_B958,
     bag_can_stack: 0x004D_BC70,
     bag_can_stack_continue: 0x004D_BC75,
+    bag_has_ammo: 0x004D_B1D0,
+    bag_has_ammo_continue: 0x004D_B1D6,
+    bag_load_ammo: 0x004D_B6B0,
+    bag_load_ammo_continue: 0x004D_B6B6,
+    bag_organize: 0x004D_A9D0,
+    bag_organize_continue: 0x004D_A9D8,
+    count_item: 0x005A_F2C0,
+    count_item_continue: 0x005A_F2C6,
+    owner_count_item: 0x004D_D6A0,
+    owner_count_item_continue: 0x004D_D6A5,
+    partner_equip_handgun: 0x0057_F5A0,
+    partner_equip_handgun_continue: 0x0057_F5A6,
+    bag_owner_holder: 0x00DC_BF44,
+    ammo_table: 0x00CC_6918,
 
     player_bag: 0x004D_C8E0,
     partner_bag: 0x004D_CA00,
@@ -249,6 +389,9 @@ const JAN_2025: Addresses = Addresses {
 
     draw_panels: 0x005E_7240,
     draw_panels_continue: 0x005E_7246,
+    widget_set_visible: 0x0088_0D30,
+    gui_text_factory: 0x0089_AA70,
+    gui_text_vtable: 0x00D2_6678,
 
     door_duration: 0x0055_2A13,
     door_duration_tail: 0x0055_2A21,
@@ -276,6 +419,11 @@ const JAN_2025: Addresses = Addresses {
     exchange_partner_check: 0x005E_40E3,
     exchange_partner_room: 0x0052_6490,
     exchange_partner_skip: 0x005E_41AD,
+    menu_browse_left: 0x005E_2158,
+    menu_enter_exchange: 0x005E_3A48,
+    menu_exchange_cancel: 0x005E_50F7,
+    menu_leave_exchange: 0x005D_C270,
+    menu_exchange_right: 0x005E_3E1A,
 
     save_slot: 0x0061_36D9,
     load_slot: 0x0061_27E1,
@@ -287,6 +435,9 @@ const JAN_2025: Addresses = Addresses {
     prompt_guards: [0x00DC_BEB0, 0x00DC_BEB8, 0x00DC_BEA0, 0x00DC_BEBC, 0x00DC_BEA4],
     room_phases_run: 0x0060_A230,
     room_phases_run_continue: 0x0060_A236,
+    object_table_holder: 0x00DC_C010,
+    story_flags_holder: 0x00DC_C014,
+    game_data_holder: 0x00DC_BE9C,
     prepare_inventory: 0x005D_7550,
     inventory_holder: 0x00DC_EBD0,
 
