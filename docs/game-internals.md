@@ -1727,6 +1727,15 @@ not zero (`0x004DB22D`, `0x004DB24B`). Its callers, all in the player's code
 and all reaching the bag through `0x0050DC70`: `0x004EFFA9`, `0x004F75E2`
 (asserts on a no), `0x004F7EAB`, `0x004F8597`.
 
+`0x004F7EAB` is the partner thinking (`cPlayerSubThink`, vtable `0xCC99B8`,
+method 5 at `0x004F7E30`): every frame the room is in phase 1, and never while
+the inventory is up. It asks for the rounds in what is equipped first
+(`0x004DB380`) and goes on only when there are none. For an empty hand, an
+index of -1, that routine answers `0xFFFF`; `0x004DB1D0` asserts on it instead
+(`0x004DB1DF`). So the two calls have to see the same hand. They do, because
+nothing writes the index between them: the mod's own thread only moves the
+window while the list is being browsed.
+
 `0x004DB6B0` reloads: the matching slots are gathered, sorted by count
 ascending, and poured into the weapon up to what `0x004DC880(id)` says it
 holds (`[0xCC6E40 + id*4]` for ids below `0x38`, 10 for `0x5A` and `0x5B`, 1
