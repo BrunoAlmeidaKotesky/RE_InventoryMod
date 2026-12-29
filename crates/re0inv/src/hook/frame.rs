@@ -36,6 +36,11 @@ pub fn set_continue(address: usize) {
     CONTINUE.store(address, Ordering::Release);
 }
 
+/// Whether the moment comes at all, or the accessors stand in for it.
+pub fn is_installed() -> bool {
+    CONTINUE.load(Ordering::Acquire) != 0
+}
+
 /// Forgets the hook, for when it could not be installed.
 pub fn not_installed() {
     CONTINUE.store(0, Ordering::Release);
@@ -48,7 +53,7 @@ pub fn not_installed() {
 /// of the game that is about to work on a bag and may hold slot numbers from
 /// before; only what leaves the bags alone belongs here.
 pub fn stand_in() {
-    if CONTINUE.load(Ordering::Acquire) == 0 {
+    if !is_installed() {
         crate::feature::save_anywhere::run_if_requested();
     }
 }
@@ -89,7 +94,8 @@ extern "C" fn on_frame(phases: usize) {
 
     // The whole cost on every other frame of the session.
     let (looking, saving) = (recovery::is_due(), save_anywhere::is_wanted());
-    if !looking && !saving {
+    let settling = save_anywhere::is_a_ribbon_lent();
+    if !looking && !saving && !settling {
         return;
     }
 
@@ -100,7 +106,11 @@ extern "C" fn on_frame(phases: usize) {
             return;
         }
 
-        // In this order: what is given back is then in the save.
+        // In this order: the last save is done with before the next one is
+        // asked for, and what is given back is then in it.
+        if settling {
+            save_anywhere::settle_the_ribbon();
+        }
         if looking {
             recovery::look();
         }

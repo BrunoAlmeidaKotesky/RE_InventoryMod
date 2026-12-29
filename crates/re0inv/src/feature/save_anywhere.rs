@@ -15,8 +15,8 @@
 //!
 //! and the save offered when the game is finished (`0x0057F519`), which writes
 //! `0x0C` to the same byte and pushes the same phase. Nothing else stands
-//! between the question and the screen; the ink ribbon is taken by the
-//! typewriter's own script before it gets here.
+//! between the question and the screen. The typewriter asks for an ink ribbon
+//! before it gets here, and the screen itself does not.
 //!
 //! `set_room_phase` only records a request, on the room manager's stack of
 //! phases (see `game::play`). The save screen is phase 6, and when it closes
@@ -55,6 +55,27 @@
 //! that of the slot they loaded. The game compares the live byte against
 //! `0x0C` and nothing else, so the label is all this affects.
 //!
+//! # The ink ribbon
+//!
+//! A save made with the key costs none. The game would take one all the same:
+//! whoever asked for the screen, it takes a ribbon from the played character,
+//! if they carry any, and it does so in two places.
+//!
+//! - When the screen ends with a save made (`0x0060BAF9` looks for it,
+//!   `0x0060BB30` takes it).
+//! - Every time that save is loaded (`0x0060F1B9`, `0x0060F1FD`). It was
+//!   written with the ribbon still in the bag, so the game settles it then.
+//!
+//! So the bag holds one ribbon more while the screen is up, and that is the
+//! one the game takes. It is in the save as well, and is the one taken from
+//! there on each load, with this mod or without it: nothing has to remember how
+//! a save was made, and neither of the two places is patched. A screen closed
+//! without saving takes nothing, and then the extra one is taken back on the
+//! first frame of play, before the game has looked at any button.
+//!
+//! With no ribbon in the bag the game takes nothing and nothing is added. A
+//! typewriter goes on costing what it always has.
+//!
 //! # Which thread, and when
 //!
 //! The key is read on the mod's polling thread, which only raises a flag. The
@@ -76,7 +97,11 @@ use crate::core::logging::{log_debug, log_info, log_warn};
 use crate::debug::memory;
 use crate::game::addresses::Addresses;
 use crate::game::call::thiscall1;
+use crate::game::inventory::{Bag, Item};
 use crate::game::play;
+use crate::hook::{accessor, frame};
+use crate::store::registry;
+use crate::store::window::Window;
 
 /// The save screen.
 const PHASE_SAVING: usize = 6;
@@ -126,6 +151,9 @@ const SAVE_ROOMS: [(i32, u8); 22] = [
     (91, 13),  // dm05  Basement 2F
 ];
 
+/// The ink ribbon.
+const RIBBON: i32 = 55;
+
 /// How long a request is kept trying. The accessor that carries it out runs
 /// while the game is being played; a request still unanswered after this was
 /// made when the game was not in a state to be saved in.
@@ -151,6 +179,11 @@ static LAST_REFUSAL: Mutex<Option<String>> = Mutex::new(None);
 static REMEMBERED: AtomicU8 = AtomicU8::new(0);
 /// The room the player was in at the last look, to act only on a change.
 static LAST_ROOM: AtomicI32 = AtomicI32::new(-1);
+
+/// How many ribbons the player had when the screen was asked for, while their
+/// bag holds one more than that. `NOTHING_LENT` the rest of the time.
+static RIBBONS_HAD: AtomicI32 = AtomicI32::new(NOTHING_LENT);
+const NOTHING_LENT: i32 = -1;
 
 /// Refusals written to the log before going quiet.
 static REFUSALS: AtomicUsize = AtomicUsize::new(0);
@@ -204,9 +237,11 @@ pub fn remember_label(label: u8) {
     }
 }
 
-/// Forgets it: a new game, or a load about to say where the player is.
-pub fn forget_label() {
+/// Forgets the game that was being played: a new one begins, or a load is
+/// about to say where the player is and what they carry.
+pub fn forget() {
     REMEMBERED.store(0, Ordering::Relaxed);
+    RIBBONS_HAD.store(NOTHING_LENT, Ordering::Relaxed);
 }
 
 /// Notes the room the player is in, and remembers its label if it is a save
@@ -303,6 +338,7 @@ fn run() {
 
         WANTED.store(false, Ordering::Release);
         write_label();
+        lend_a_ribbon();
 
         // Safety: the manager was read from the game's own global a moment
         // ago on this thread, and the routine only writes its phase stack,
@@ -314,6 +350,97 @@ fn run() {
         }
         log_info!("Save anywhere: the save screen was asked for.");
     });
+}
+
+/// Gives the played character one ribbon more for the game to take, if they
+/// carry any.
+fn lend_a_ribbon() {
+    // From an accessor there would be no good moment to take it back in: a
+    // routine of the game is about to work on the bag. The save then costs a
+    // ribbon, as it does at a typewriter.
+    if frame::is_installed() {
+        lend_to(accessor::view_of_played());
+    }
+}
+
+/// The same, given the bag the game is handed for that character.
+pub(crate) fn lend_to(played: Option<*mut Bag>) {
+    match played.and_then(|view| registry::with_view(view, lend)).flatten() {
+        Some(had) => {
+            RIBBONS_HAD.store(had, Ordering::Relaxed);
+            log_debug!("Save anywhere: the player has {had} ribbon(s); one more is there for the game to take.");
+        }
+        None => log_debug!("Save anywhere: no ribbon in the bag, so none for the game to take."),
+    }
+}
+
+/// Whether the bag holds a ribbon that is not the player's.
+pub fn is_a_ribbon_lent() -> bool {
+    RIBBONS_HAD.load(Ordering::Relaxed) != NOTHING_LENT
+}
+
+/// Once the save screen is gone, takes the extra ribbon back if the game did
+/// not. Only on the game's own thread, before anything of the frame has run;
+/// see `hook::frame`.
+pub fn settle_the_ribbon() {
+    if play::no_screen_is_up() {
+        settle_with(accessor::view_of_played());
+    }
+}
+
+/// The same, given the bag the game is handed for that character.
+pub(crate) fn settle_with(played: Option<*mut Bag>) {
+    let had = RIBBONS_HAD.swap(NOTHING_LENT, Ordering::Relaxed);
+    if had == NOTHING_LENT {
+        return;
+    }
+
+    match played.and_then(|view| registry::with_view(view, |window| take_back(window, had))) {
+        Some(true) => log_info!("Save anywhere: closed without saving. The player still has {had} ribbon(s)."),
+        Some(false) => log_info!("Save anywhere: saved. It cost no ribbon; the player still has {had}."),
+        None => log_warn!("Save anywhere: the bag could not be reached; it may have one ribbon more than it should."),
+    }
+}
+
+/// Adds one to the pile the game is going to take from, and answers how many
+/// ribbons there were in all. `None` with no ribbon, and nothing changes.
+fn lend(window: &mut Window) -> Option<i32> {
+    let had = i32::try_from(window.store().total_count(RIBBON)).ok()?;
+    let pile = pile_of_at_least(window, 1)?;
+    add_to(window, pile, 1);
+    Some(had)
+}
+
+/// Takes one ribbon away if there are more than the player had, and answers
+/// whether there were.
+///
+/// Never more than the one that was lent, and never the last of a pile: the one
+/// it was added to has at least two in it for as long as nobody took it.
+fn take_back(window: &mut Window, had: i32) -> bool {
+    if window.store().total_count(RIBBON) <= i64::from(had) {
+        return false;
+    }
+    let Some(pile) = pile_of_at_least(window, 2) else {
+        return false;
+    };
+    add_to(window, pile, -1);
+    true
+}
+
+/// The first pile of so many ribbons, in the order the game comes across them:
+/// the slots it can see, and then the store from the top (`hook::search`).
+fn pile_of_at_least(window: &Window, count: i32) -> Option<usize> {
+    let piles = || {
+        let items = window.store().as_slice().iter().enumerate();
+        items.filter(|(_, item)| item.id == RIBBON && item.count >= count).map(|(index, _)| index)
+    };
+    piles().find(|&index| window.visible_slot(index).is_some()).or_else(|| piles().next())
+}
+
+fn add_to(window: &mut Window, pile: usize, change: i32) {
+    if let Some(item) = window.store().get(pile) {
+        window.store_mut().set(pile, Item { count: item.count + change, ..item });
+    }
 }
 
 /// Puts the label of the player's last known area where the save reads it.
@@ -382,6 +509,92 @@ fn report_refusal(why: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Twelve slots with these ribbons in them, looked at from `position`.
+    fn bag_with(piles: &[(usize, i32)], position: usize) -> Window {
+        let mut items = vec![Item { id: 40, count: 1 }; 12];
+        for &(at, count) in piles {
+            items[at] = Item { id: RIBBON, count };
+        }
+        Window::with_items(12, &items, position)
+    }
+
+    fn ribbons_at(window: &Window, pile: usize) -> Option<i32> {
+        window.store().get(pile).filter(|item| item.id == RIBBON).map(|item| item.count)
+    }
+
+    /// The game looks at the six it is shown, and the pages are only gone
+    /// through when there is none among those.
+    #[test]
+    fn the_extra_ribbon_goes_where_the_game_takes_one_from() {
+        for (position, piles, pile) in [
+            (0, &[(3, 2)][..], 3),
+            (0, &[(9, 2)][..], 9),
+            (0, &[(3, 2), (9, 5)][..], 3),
+            (6, &[(3, 2), (9, 5)][..], 9),
+            (0, &[(8, 1), (10, 5)][..], 8),
+        ] {
+            let mut window = bag_with(piles, position);
+            let had = window.store().total_count(RIBBON);
+            let in_pile = ribbons_at(&window, pile).unwrap();
+
+            assert_eq!(lend(&mut window).map(i64::from), Some(had), "{piles:?} from {position}");
+            assert_eq!(ribbons_at(&window, pile), Some(in_pile + 1), "{piles:?} from {position}");
+            assert_eq!(window.store().total_count(RIBBON), had + 1);
+        }
+    }
+
+    #[test]
+    fn with_no_ribbon_there_is_none_to_add_to() {
+        let mut window = bag_with(&[], 0);
+        let before = window.store().clone();
+
+        assert_eq!(lend(&mut window), None);
+        assert_eq!(*window.store(), before);
+    }
+
+    #[test]
+    fn a_screen_closed_without_saving_leaves_the_bag_as_it_was() {
+        for piles in [&[(3, 1)][..], &[(9, 1)], &[(3, 1), (9, 1)], &[(3, 7), (4, 1)]] {
+            let mut window = bag_with(piles, 0);
+            let before = window.store().clone();
+
+            let had = lend(&mut window).unwrap();
+            assert!(take_back(&mut window, had), "{piles:?}");
+            assert_eq!(*window.store(), before, "{piles:?}");
+        }
+    }
+
+    /// The game took one, from whichever pile. There is nothing to take back,
+    /// and a pile of one is never emptied over it.
+    #[test]
+    fn after_a_save_nothing_more_is_taken() {
+        for taken_from in [3, 9] {
+            let mut window = bag_with(&[(3, 1), (9, 2)], 0);
+            let had = lend(&mut window).unwrap();
+            add_to(&mut window, taken_from, -1);
+
+            assert!(!take_back(&mut window, had));
+            assert_eq!(window.store().total_count(RIBBON), 3);
+            assert!(ribbons_at(&window, 3).is_some_and(|count| count > 0));
+        }
+    }
+
+    /// Whatever else happened to the bag, only what was lent is taken.
+    #[test]
+    fn no_more_than_the_one_is_ever_taken_back() {
+        let mut window = bag_with(&[(3, 2)], 0);
+        let had = lend(&mut window).unwrap();
+        add_to(&mut window, 3, 4);
+
+        assert!(take_back(&mut window, had));
+        assert_eq!(ribbons_at(&window, 3), Some(6));
+
+        // And with every pile down to its last one, none is.
+        let mut window = bag_with(&[(3, 1), (9, 1)], 0);
+        assert!(!take_back(&mut window, 1));
+        assert_eq!(window.store().total_count(RIBBON), 2);
+    }
 
     #[test]
     fn the_label_is_where_the_player_last_was() {
