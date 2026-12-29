@@ -38,7 +38,7 @@ pub mod save_anywhere {
 
     pub fn remember_label(_label: u8) {}
 
-    pub fn forget_label() {}
+    pub fn forget() {}
 
     pub fn watch_room() {}
 
@@ -51,6 +51,12 @@ pub mod save_anywhere {
     }
 
     pub fn run_if_requested() {}
+
+    pub fn is_a_ribbon_lent() -> bool {
+        false
+    }
+
+    pub fn settle_the_ribbon() {}
 }
 
 /// The same for a build that keeps no items of its own and so has none to

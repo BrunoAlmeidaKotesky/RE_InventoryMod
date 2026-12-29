@@ -7,9 +7,8 @@ changelog; this file only holds the next entry until it is published:
 After publishing, replace everything below with the next version's notes.
 -->
 
-Fixes four ways the game could close or freeze from the inventory, and stops F5
-from saving at moments the game itself would not allow. Your saves need nothing:
-copy it over the old version and go on.
+Saving with F5 no longer uses up an ink ribbon. That is the only change since
+v1.5.3. Your saves need nothing: copy it over the old version and go on.
 
 Quality-of-life improvements for **Resident Evil 0 HD Remaster** (Steam), as a
 32-bit ASI plugin. Each one also ships on its own — **download one package
@@ -21,7 +20,7 @@ only**, they replace each other.
 | **RE0-InventoryExpansion** | 12 inventory slots per character instead of 6 |
 | **RE0-ItemBox** | An item box at every typewriter |
 | **RE0-DoorSkip** | Door transitions cut to well under a second |
-| **RE0-SaveAnywhere** | A key that opens the save screen anywhere, no ink ribbon needed |
+| **RE0-SaveAnywhere** | A key that opens the save screen anywhere, no ink ribbon needed or used |
 
 ## Install
 
@@ -33,56 +32,24 @@ loads the mod. If another mod already put one there, keep either.
 No tool to run, no game files replaced. Installing over an earlier version is
 the same copy; your `re0inv_saves.bin` stays as it is.
 
-## Changed since v1.5.1
+## Changed since v1.5.3
 
-- **Going down past a two-slot item no longer closes the game.** With a rifle or
-  the hookshot on the bottom row, going down over its right half and then up,
-  right and down crashed it. This has been there since the first versions.
-- **Examining a two-slot item right after moving down to it no longer closes the
-  game.** Rare, and more likely on a busy computer.
-- **Picking up a two-slot weapon and combining it on the spot no longer closes
-  the game** when the page it goes to is full. Something else on that page moves
-  to another one to make room.
-- **The inventory no longer freezes after you enter the item box with the left
-  arrow.** It happened if you had picked something up through "Use" before: the
-  next item you confirmed got no answer.
-- **F5 no longer saves when it should not.** With a countdown running, the save
-  came back without it; in the moment before the death screen, it came back with
-  a dead character; and it could open in the middle of a scene. If F5 does
-  nothing, wait until the moment is over. Enemies in the room do not stop it.
-- **The item box only opens over the inventory.** Near a typewriter, Home or a
-  click of the left stick could open it unseen while you were walking, and your
-  partner's side then showed the box the next time you looked.
-- **What you pick up joins the pile you already have** when there is an empty
-  slot before it. It used to start a second pile.
-- **Quick taps count.** A short press of Down on the bottom row could get lost,
-  and with the two characters on different pages a few of them did nothing.
-- **After a Combine, the commands belong to the item you are pointing at.**
-  Confirming very quickly could open those of another one.
+- **F5 uses no ink ribbon.** It never needed one, but if you carried any, a save
+  still cost one, as it does at a typewriter. Now it costs nothing. Typewriters
+  are as they were.
+
+A save you made with F5 in an older version still loses that one ribbon when you
+load it. From the next F5 on, none is lost.
 
 ## Technical
 
-- Right column: stepping back onto the right half of a pair was an `inc` that only
-  works with the selection still on the left. In each of the three lists it is
-  now an `or` with the 1 already in the register (`0x005E213C`, `0x005E4D2F`,
-  `0x005E3D2D`).
-- Down on the bottom row: the game's own refusal of the key (`0x005E20E2`,
-  `0x005E4CD5`, `0x005E3CA5`) is what scrolls now, not a look at the keyboard every
-  40 ms. Settling the selection on a pair, and holding a row still during a
-  Combine, moved to the game's thread as well.
-- Pairs on a full page: the game's tidying of the six (`0x004DA9D0`) ends the
-  process when they do not fit. Everything that changes a bag goes through it, so
-  room is made there.
-- Item box by arrow: leaving the box closes the last command list by its number
-  (`menu+0x32C`), and lists 8 and 9 never finish closing outside a pickup. Going
-  in by arrow now leaves a number there that is no list.
-- Searching the bag (`0x004DB130`): only the routine that takes an item away uses
-  the slot it is told, so for every other caller the window goes back at once.
-  Two of them ask on every frame, for a shaft key and for the ice pick, and had
-  the mod writing sixty lines a second to its log.
-- F5: the same questions as the typewriter (`0x0057A9D0`) and the inventory
-  button (`0x00608B40`), except for the one about enemies.
-- The facts behind all of these are in `docs/game-internals.md`.
+- The game takes the ribbon in two places, whoever asked for the screen: when it
+  ends with a save made (`0x0060BAF9`), and when that save is loaded
+  (`0x0060F1B9`), because it was written with the ribbon still in the bag.
+- The bag now holds one ribbon more while the screen is up, and that is the one
+  both of them take. It is in the save too, so the save is right with or without
+  the mod. If the screen is closed without saving, the extra one is taken back on
+  the first frame of play. Neither place is patched.
 
 ## Before you play
 

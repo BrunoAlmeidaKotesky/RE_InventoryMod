@@ -1632,6 +1632,28 @@ pub(crate) mod tests {
 
     /// The game's `find_item` over the six it was handed, and then over the
     /// other pages the way the hook shows them.
+    /// The game taking one of something, as it does with a ribbon in both
+    /// places a save is paid for: it asks for the bag and whether there is any,
+    /// asks for the bag again, and has `0x004DB910` take one. That empties the
+    /// slot and tidies the six only when it was the last (`0x004DC3E0`).
+    pub(crate) fn game_takes_one(owner: usize, offset: usize, id: i32) -> bool {
+        if game_looks_for(view_of(owner, offset), id, Rest::WhereItWas).is_none() {
+            return false;
+        }
+
+        let view = view_of(owner, offset);
+        let slot = game_finds(view, id);
+        let mut bag = unsafe { read(view) };
+        if bag.items[slot].count > 1 {
+            bag.items[slot].count -= 1;
+            unsafe { write(view, &bag) };
+        } else {
+            game_clears(view, slot);
+            game_organizes(view);
+        }
+        true
+    }
+
     fn game_finds(view: *mut Bag, id: i32) -> usize {
         game_looks_for(view, id, Rest::OnTheFind).unwrap_or_else(|| panic!("the game does not find {id}"))
     }

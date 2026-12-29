@@ -487,7 +487,7 @@ pub fn view_of_partner() -> Option<*mut crate::game::inventory::Bag> {
 }
 
 /// The same for the character being played.
-#[cfg(any(feature = "expanded", feature = "itembox"))]
+#[cfg(any(feature = "expanded", feature = "itembox", feature = "saveanywhere"))]
 pub fn view_of_played() -> Option<*mut crate::game::inventory::Bag> {
     view_of(addresses()?.played_character)
 }

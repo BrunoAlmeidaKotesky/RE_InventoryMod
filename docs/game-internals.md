@@ -690,7 +690,16 @@ still in the bag, and the session that goes on takes it afterwards
 (`0x0060BAF9` finds it, `0x0060BB30` removes it). A session that begins by
 loading such a save takes it right after the load, before the player sees the
 room: `0x0060F1B2` asks for the bag, `0x0060F1B9` searches it, `0x0060F1F6`
-asks again and `0x0060F1FD` removes one.
+asks again and `0x0060F1FD` removes one. The only thing asked first is whether
+the count of saves in it (`[0xDCBE9C]+0x38`, `0x0060F144`) is above zero, so it
+happens on every load, and nothing in the save says who asked for the screen.
+
+A save made with this mod's key is written with one ribbon more than the
+player has, and that is the one both of these take. It is put in the pile just
+before the screen is asked for, and taken back on the first frame of phase 1 if
+the game took none, which is a screen closed without saving. The pile can go
+one over its limit in between. The limit is only looked at when something is
+picked up (`0x004DBC70`), and nothing can be until the ribbon has been taken.
 
 The character holder's 28 bytes do not say whether a partner is in the party:
 `0x004ECA20` restores five plain fields and one character's two values. Where
@@ -819,7 +828,9 @@ open until then. It is the same after a typewriter, and with nothing saved.
 Phase 6 ends with 1 for a screen that was left (the count of saves, raised on
 the way in, is put back) or 2 for a save that was made. After a save it takes one
 ink ribbon from the played character's bag, if there is one (`0x0060BAD2` to
-`0x0060BB30`), whoever asked for the screen. Leech Hunter is let off that.
+`0x0060BB30`), whoever asked for the screen. Leech Hunter is let off that. It
+does so before it leaves the phase, so by the first frame of phase 1 the bag is
+as the save left it.
 
 ### When the typewriter says no
 
@@ -938,6 +949,15 @@ Taking an item writes 0 to the kind of an entry the game started with
 one (`0x00412060`). A script's item gets its byte set at `0x005E6B2C` and
 `0x005E6B60`. Nothing else writes either, so the first entries are a record of
 every item ever picked up.
+
+The characters are in the same table. For them `+0x0C` is the character (2 for
+Rebecca) and `+0x10` the kind of weapon the model holds: 0 none, 1 the knife, 3 a
+handgun, 5 the shotgun, 7 the grenade launcher (Rebecca's entry is at `+0x10C8` of
+a slot; read in 40 saves). The bag says separately what is in hand, and making the
+character equips that (`0x00512C77`). The two always agree in play, because closing
+the inventory is what changes the model. Write a weapon into the bag from outside,
+save, and loading that save closes the game at `0x005120B2`, before anybody asks
+for the bag again: the knife in the bag with a 3 here did, with a 1 it loaded.
 
 Two things to know when reading it. Some items have both a lying entry and a
 script's in the same room, and taking one marks only the one that was in

@@ -283,6 +283,19 @@ pub fn at_rest() -> Result<usize, String> {
     Ok(manager)
 }
 
+/// Whether the last screen is gone: the game is in the phase it is played in,
+/// with no other asked for.
+///
+/// Less than `at_rest`, which also wants no door and no message. The first
+/// frame this is true on comes before the game has read any button.
+pub fn no_screen_is_up() -> bool {
+    let field = |at: usize| memory::read_i32(room_manager()? + PHASES + at);
+    let (Some(current), Some(pending)) = (field(PHASES_CURRENT), field(PHASES_PENDING)) else {
+        return false;
+    };
+    phases_refuse(current, pending, 0).is_none()
+}
+
 fn room_manager() -> Option<usize> {
     pointer_at(ROOM_MANAGER.load(Ordering::Relaxed))
 }

@@ -528,7 +528,7 @@ extern "C" fn on_load(slot: u32) {
 
         // Forgotten first: a slot whose label is not an area's would
         // otherwise leave the previous session's in place.
-        crate::feature::save_anywhere::forget_label();
+        crate::feature::save_anywhere::forget();
         remember_label_of(slot);
 
         let Some(data) = file.take(slot as u8) else {
@@ -679,7 +679,7 @@ fn remember_label_of(slot: u32) {
 
 extern "C" fn on_new_game() {
     let _ = std::panic::catch_unwind(|| {
-        crate::feature::save_anywhere::forget_label();
+        crate::feature::save_anywhere::forget();
         registry::discard_staged();
         crate::hook::panel::forget_menu();
         registry::forget_all();
@@ -797,7 +797,7 @@ mod tests {
     // right after: its own bags into the slot, and the slot into its bags.
 
     use crate::game::inventory::{Bag, SLOT_TWO_FILLER};
-    use crate::store::registry::tests::{fresh_owner, game_writes, serial, view_of, FIRST, SECOND};
+    use crate::store::registry::tests::{fresh_owner, game_takes_one, game_writes, serial, view_of, FIRST, SECOND};
 
     const SLOT: u32 = 7;
     const HOOKSHOT: i32 = 104;
@@ -915,6 +915,121 @@ mod tests {
 
         assert_eq!(game.carries(FIRST)[..9], [3, 41, 40, 42, 43, 0, HOOKSHOT, SLOT_TWO_FILLER, 65]);
         assert_eq!(game.carries(SECOND)[..2], [4, 50]);
+    }
+
+    const RIBBON: i32 = 55;
+
+    /// A game with these ribbons, some of them on the second page.
+    fn game_with_ribbons(name: &str, piles: &[(usize, i32)]) -> Game {
+        let game = Game::new(name);
+        game_writes(game.owner, FIRST, &[3, 40, 41, 42, 43, 44]);
+        registry::with_view(view_of(game.owner, FIRST), |window| {
+            window.store_mut().set(8, Item { id: 65, count: 1 });
+            for &(at, count) in piles {
+                window.store_mut().set(at, Item { id: RIBBON, count });
+            }
+        });
+        game
+    }
+
+    fn all_of_it(game: &Game) -> Vec<Item> {
+        registry::with_view(view_of(game.owner, FIRST), |window| window.store().as_slice().to_vec()).unwrap()
+    }
+
+    /// What the game does on its own, and what a typewriter goes on costing:
+    /// one ribbon when the screen ends, and the same one again out of the save
+    /// each time it is loaded.
+    #[test]
+    fn a_save_at_a_typewriter_costs_one_ribbon() {
+        let _turn = serial();
+        let mut game = game_with_ribbons("typewriter", &[(9, 3)]);
+
+        game.saves();
+        assert!(game_takes_one(game.owner, FIRST, RIBBON));
+        assert_eq!(all_of_it(&game)[9], Item { id: RIBBON, count: 2 });
+
+        for _ in 0..2 {
+            game.loads();
+            assert!(game_takes_one(game.owner, FIRST, RIBBON));
+            assert_eq!(all_of_it(&game)[9], Item { id: RIBBON, count: 2 });
+        }
+    }
+
+    /// The same two takings after a save made with the key, down to the last
+    /// ribbon and with piles on both pages. Nothing in the bag may differ, in
+    /// the game that goes on or in the one that is loaded.
+    #[cfg(feature = "saveanywhere")]
+    #[test]
+    fn a_save_made_with_the_key_costs_no_ribbon() {
+        use crate::feature::save_anywhere::{is_a_ribbon_lent, lend_to, settle_with};
+
+        let _turn = serial();
+        for piles in [&[(1, 3)][..], &[(1, 1)], &[(9, 2)], &[(9, 1)], &[(1, 1), (9, 1)], &[]] {
+            let mut game = game_with_ribbons("key", piles);
+            let before = all_of_it(&game);
+
+            lend_to(Some(view_of(game.owner, FIRST)));
+            assert_eq!(is_a_ribbon_lent(), !piles.is_empty());
+            game.saves();
+            assert_eq!(game_takes_one(game.owner, FIRST, RIBBON), !piles.is_empty());
+            settle_with(Some(view_of(game.owner, FIRST)));
+
+            assert!(!is_a_ribbon_lent());
+            assert_eq!(all_of_it(&game), before, "going on, {piles:?}");
+
+            // Any number of times, and the last time without this mod's file,
+            // as somebody who took the mod out would.
+            for with_the_file in [true, true, false] {
+                if !with_the_file {
+                    let _ = std::fs::remove_file(game.folder.join("re0inv_saves.bin"));
+                }
+                game.loads();
+                game_takes_one(game.owner, FIRST, RIBBON);
+
+                let kept = if with_the_file { 12 } else { BAG_SIZE };
+                assert_eq!(all_of_it(&game)[..kept], before[..kept], "loaded, {piles:?}, file: {with_the_file}");
+            }
+        }
+    }
+
+    /// Closed without choosing a slot, and then a typewriter: the key leaves
+    /// nothing behind that would make that one free.
+    #[cfg(feature = "saveanywhere")]
+    #[test]
+    fn a_screen_opened_with_the_key_and_closed_changes_nothing() {
+        use crate::feature::save_anywhere::{lend_to, settle_with};
+
+        let _turn = serial();
+        let mut game = game_with_ribbons("closed", &[(9, 1)]);
+        let before = all_of_it(&game);
+
+        lend_to(Some(view_of(game.owner, FIRST)));
+        settle_with(Some(view_of(game.owner, FIRST)));
+        assert_eq!(all_of_it(&game), before);
+
+        game.saves();
+        assert!(game_takes_one(game.owner, FIRST, RIBBON));
+        settle_with(Some(view_of(game.owner, FIRST)));
+        assert!(!game.carries(FIRST).contains(&RIBBON));
+    }
+
+    /// Whatever was lent belongs to the game that was being played.
+    #[cfg(feature = "saveanywhere")]
+    #[test]
+    fn a_load_forgets_what_was_lent_before_it() {
+        use crate::feature::save_anywhere::{is_a_ribbon_lent, lend_to};
+
+        let _turn = serial();
+        let mut game = game_with_ribbons("forgets", &[(1, 2)]);
+        game.saves();
+
+        lend_to(Some(view_of(game.owner, FIRST)));
+        game.loads();
+        assert!(!is_a_ribbon_lent());
+
+        lend_to(Some(view_of(game.owner, FIRST)));
+        on_new_game();
+        assert!(!is_a_ribbon_lent());
     }
 
     /// A save made by 1.5.0 in that same moment: the file beside it describes
