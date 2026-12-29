@@ -950,6 +950,15 @@ one (`0x00412060`). A script's item gets its byte set at `0x005E6B2C` and
 `0x005E6B60`. Nothing else writes either, so the first entries are a record of
 every item ever picked up.
 
+The characters are in the same table. For them `+0x0C` is the character (2 for
+Rebecca) and `+0x10` the kind of weapon the model holds: 0 none, 1 the knife, 3 a
+handgun, 5 the shotgun, 7 the grenade launcher (Rebecca's entry is at `+0x10C8` of
+a slot; read in 40 saves). The bag says separately what is in hand, and making the
+character equips that (`0x00512C77`). The two always agree in play, because closing
+the inventory is what changes the model. Write a weapon into the bag from outside,
+save, and loading that save closes the game at `0x005120B2`, before anybody asks
+for the bag again: the knife in the bag with a 3 here did, with a 1 it loaded.
+
 Two things to know when reading it. Some items have both a lying entry and a
 script's in the same room, and taking one marks only the one that was in
 sight. And there is a second Dial (118) in room 134 that nobody can pick up:
