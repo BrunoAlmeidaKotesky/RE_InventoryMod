@@ -7,8 +7,8 @@ changelog; this file only holds the next entry until it is published:
 After publishing, replace everything below with the next version's notes.
 -->
 
-Saving with F5 no longer uses up an ink ribbon. That is the only change since
-v1.5.3. Your saves need nothing: copy it over the old version and go on.
+Saving with F5 can use up an ink ribbon again, if you want it to. It's off by
+default, so nothing changes unless you turn it on.
 
 Quality-of-life improvements for **Resident Evil 0 HD Remaster** (Steam), as a
 32-bit ASI plugin. Each one also ships on its own — **download one package
@@ -20,7 +20,7 @@ only**, they replace each other.
 | **RE0-InventoryExpansion** | 12 inventory slots per character instead of 6 |
 | **RE0-ItemBox** | An item box at every typewriter |
 | **RE0-DoorSkip** | Door transitions cut to well under a second |
-| **RE0-SaveAnywhere** | A key that opens the save screen anywhere, no ink ribbon needed or used |
+| **RE0-SaveAnywhere** | A key that opens the save screen anywhere, no ink ribbon needed |
 
 ## Install
 
@@ -32,24 +32,18 @@ loads the mod. If another mod already put one there, keep either.
 No tool to run, no game files replaced. Installing over an earlier version is
 the same copy; your `re0inv_saves.bin` stays as it is.
 
-## Changed since v1.5.3
+## Changed since v1.5.4
 
-- **F5 uses no ink ribbon.** It never needed one, but if you carried any, a save
-  still cost one, as it does at a typewriter. Now it costs nothing. Typewriters
-  are as they were.
+- **New setting, `SaveNeedsRibbon`.** Set it to 1 in `re0inv.ini` and saving with
+  F5 works like a typewriter: you need an ink ribbon, and it gets used up. With 0,
+  the default, F5 stays free.
+- The comments in `re0inv.ini` are shorter and easier to read.
 
-A save you made with F5 in an older version still loses that one ribbon when you
-load it. From the next F5 on, none is lost.
+Only the Bundle and SaveAnywhere have something new. If you use one of the other
+three, v1.5.4 is the same mod.
 
-## Technical
-
-- The game takes the ribbon in two places, whoever asked for the screen: when it
-  ends with a save made (`0x0060BAF9`), and when that save is loaded
-  (`0x0060F1B9`), because it was written with the ribbon still in the bag.
-- The bag now holds one ribbon more while the screen is up, and that is the one
-  both of them take. It is in the save too, so the save is right with or without
-  the mod. If the screen is closed without saving, the extra one is taken back on
-  the first frame of play. Neither place is patched.
+If you changed anything in your `re0inv.ini`, keep your file and just add the line
+`SaveNeedsRibbon=1` under `[Save]`.
 
 ## Before you play
 
