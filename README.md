@@ -78,10 +78,12 @@ the rest scrolls, so the second item can be on any page.
 same time, and the game's own save screen opens. It only answers while you
 are walking around in control: not during a door, a message, a scene or the
 inventory, and not while a countdown is running. It needs no ink ribbon and
-uses none up, however many you carry; a typewriter still takes one.
-`SaveAnywhere=0` in `re0inv.ini` turns it off, and `SaveKey` changes the key. The game only has names for rooms with a typewriter, so the
-entry in the save list is labelled with the save room you are in, or the
-last one you were in.
+uses none up, however many you carry; a typewriter still takes one. If you
+would rather pay for it, set `SaveNeedsRibbon=1` in `re0inv.ini`: then you need
+an ink ribbon to save this way and it gets used up. `SaveAnywhere=0` turns it
+off, and `SaveKey` changes the key. The game only has names for rooms with a
+typewriter, so the entry in the save list is labelled with the save room you
+are in, or the last one you were in.
 
 **Lost story items.** The hookshot, the keys, the tablets, the guns there is
 only one of: if you have had one, still need it, and it is nowhere (nobody

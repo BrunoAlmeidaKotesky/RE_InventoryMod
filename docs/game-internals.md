@@ -700,6 +700,7 @@ before the screen is asked for, and taken back on the first frame of phase 1 if
 the game took none, which is a screen closed without saving. The pile can go
 one over its limit in between. The limit is only looked at when something is
 picked up (`0x004DBC70`), and nothing can be until the ribbon has been taken.
+With `SaveNeedsRibbon=1` nothing is added, and the one they take is the player's.
 
 The character holder's 28 bytes do not say whether a partner is in the party:
 `0x004ECA20` restores five plain fields and one character's two values. Where

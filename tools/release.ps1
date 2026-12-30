@@ -173,7 +173,8 @@ $(if ($variant.Features -match 'expanded|itembox') { "- Inventory: with the curs
   around. What you left on a floor stays there. RecoverItems=0 turns it off.
 " })$(if ($variant.Features -match 'saveanywhere') { "- Save anywhere: press F5, or click both sticks together, and the save
   screen opens. No ink ribbon needed, and none is used up; typewriters still
-  use one. SaveAnywhere=0 in re0inv.ini turns it off.
+  use one. If you want it to use one too, set SaveNeedsRibbon=1 in re0inv.ini.
+  SaveAnywhere=0 turns it off.
 " })$(if ($variant.Features -match 'doors') { "- Doors: nothing to press. SkipDoors=0 in re0inv.ini brings the animation
   back.
 " })$(if ($variant.Features -ne 'doors') { "- Backups: the mod keeps copies of your save in the re0inv_backups folder.
@@ -231,7 +232,8 @@ $(if ($variant.Features -match 'expanded|itembox') { "- Inventario: com o cursor
   que voce deixou no chao continua la. RecoverItems=0 desliga.
 " })$(if ($variant.Features -match 'saveanywhere') { "- Salvar em qualquer lugar: aperte F5, ou clique os dois analogicos juntos,
   e a tela de save abre. Nao precisa de fita e nao gasta nenhuma; a maquina
-  de escrever continua gastando. SaveAnywhere=0 no re0inv.ini desliga.
+  de escrever continua gastando. Se quiser que gaste, ponha SaveNeedsRibbon=1
+  no re0inv.ini. SaveAnywhere=0 desliga.
 " })$(if ($variant.Features -match 'doors') { "- Portas: nada para apertar. SkipDoors=0 no re0inv.ini traz a animacao de
   volta.
 " })$(if ($variant.Features -ne 'doors') { "- Backups: o mod guarda copias do seu save na pasta re0inv_backups. Se um
