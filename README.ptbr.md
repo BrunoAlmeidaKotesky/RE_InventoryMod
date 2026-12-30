@@ -78,10 +78,11 @@ controle ao mesmo tempo, e a tela de save do próprio jogo abre. Só responde
 enquanto você está andando com o controle do personagem: não durante porta,
 mensagem, cena ou inventário, nem com contagem regressiva correndo. Não
 precisa de fita e não gasta nenhuma, tenha você quantas tiver; a máquina de
-escrever continua gastando. `SaveAnywhere=0` no `re0inv.ini` desliga, e
-`SaveKey` troca a tecla. O jogo só tem nome para sala com máquina de escrever, então a entrada
-na lista de saves leva o nome da sala de save em que você está, ou da última
-por onde passou.
+escrever continua gastando. Se preferir que gaste, ponha `SaveNeedsRibbon=1` no
+`re0inv.ini`: aí você precisa de uma fita para salvar assim, e ela é gasta.
+`SaveAnywhere=0` desliga, e `SaveKey` troca a tecla. O jogo só tem nome para
+sala com máquina de escrever, então a entrada na lista de saves leva o nome da
+sala de save em que você está, ou da última por onde passou.
 
 **Item da história perdido.** O hookshot, as chaves, as placas, as armas que
 só existem uma: se você já pegou, ainda precisa e ele não está em lugar nenhum

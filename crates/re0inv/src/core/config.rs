@@ -72,6 +72,8 @@ pub struct SaveAnywhereConfig {
     pub enabled: bool,
     /// Virtual-key code of the key that asks for it.
     pub key: i32,
+    /// Whether it needs an ink ribbon and uses it up, as a typewriter does.
+    pub needs_ribbon: bool,
 }
 
 /// Storage shown in place of the partner's bag.
@@ -134,6 +136,7 @@ impl Default for Config {
                 // off rather than warn about a line nobody wrote.
                 enabled: cfg!(feature = "saveanywhere"),
                 key: DEFAULT_SAVE_KEY,
+                needs_ribbon: false,
             },
             recover_items: true,
             debug: DebugConfig {
@@ -153,13 +156,13 @@ impl Default for Config {
 impl Config {
     /// A missing or unreadable file is not an error: defaults apply.
     pub fn load(path: &Path) -> Config {
+        std::fs::read_to_string(path).map_or_else(|_| Config::default(), |text| Config::read(&text))
+    }
+
+    /// Reads the settings out of the file's text.
+    fn read(text: &str) -> Config {
         let mut cfg = Config::default();
-
-        let Ok(text) = std::fs::read_to_string(path) else {
-            return cfg;
-        };
-
-        let entries = parse(&text);
+        let entries = parse(text);
         let get = |k: &str| entries.get(k).map(|s| s.as_str());
 
         if let Some(v) = get("mod") {
@@ -205,6 +208,9 @@ impl Config {
                 Some(key) => cfg.save_anywhere.key = key,
                 None => cfg.unknown_keys.push(format!("SaveKey={v}")),
             }
+        }
+        if let Some(v) = get("saveneedsribbon") {
+            cfg.save_anywhere.needs_ribbon = parse_bool(v, cfg.save_anywhere.needs_ribbon);
         }
         if let Some(v) = get("recoveritems") {
             cfg.recover_items = parse_bool(v, cfg.recover_items);
@@ -434,5 +440,56 @@ mod tests {
         assert_eq!(cfg.save_anywhere.enabled, cfg!(feature = "saveanywhere"));
         assert!(cfg.backup.enabled);
         assert_eq!(cfg.backup.keep, DEFAULT_BACKUPS_KEPT);
+    }
+
+    /// Free unless asked for, also with an ini from before the setting.
+    #[test]
+    fn the_key_costs_a_ribbon_only_when_the_ini_says_so() {
+        for (text, needed) in [
+            ("SaveAnywhere=1", false),
+            ("SaveNeedsRibbon=0", false),
+            ("SaveNeedsRibbon=1", true),
+            ("saveneedsribbon = yes ; please", true),
+            ("SaveNeedsRibbon=maybe", false),
+        ] {
+            assert_eq!(Config::read(text).save_anywhere.needs_ribbon, needed, "{text}");
+        }
+    }
+
+    /// The file every package is made from: each line of it is read, and it
+    /// says what the mod does without one.
+    #[test]
+    fn the_ini_that_ships_holds_the_defaults() {
+        let text = include_str!("../../../../re0inv.ini");
+        let mut cfg = Config::read(text);
+        assert!(cfg.sanitize().is_empty());
+
+        let default = Config::default();
+        assert_eq!(cfg.enabled, default.enabled);
+        assert_eq!(cfg.slots, default.slots);
+        assert_eq!(cfg.item_box.enabled, default.item_box.enabled);
+        assert_eq!(cfg.item_box.slots, default.item_box.slots);
+        assert!(cfg.save_anywhere.enabled);
+        assert_eq!(cfg.save_anywhere.key, default.save_anywhere.key);
+        assert_eq!(cfg.save_anywhere.needs_ribbon, default.save_anywhere.needs_ribbon);
+        assert_eq!(cfg.recover_items, default.recover_items);
+        assert_eq!(cfg.backup.enabled, default.backup.enabled);
+        assert_eq!(cfg.backup.keep, default.backup.keep);
+        assert_eq!(cfg.doors.skip, default.doors.skip);
+        assert_eq!(cfg.doors.shorten_fades, default.doors.shorten_fades);
+        assert_eq!(cfg.log_path, default.log_path);
+        assert_eq!(cfg.debug.hang_dump, default.debug.hang_dump);
+        assert_eq!(cfg.debug.probe, default.debug.probe);
+
+        let mut keys: Vec<String> = parse(text).into_keys().collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "backups", "backupskept", "boxslots", "dumppath", "dumptext", "hangdump", "itembox", "level", "mod",
+                "partnerunseen", "path", "probe", "probevalue", "recoveritems", "saveanywhere", "savekey",
+                "saveneedsribbon", "shortenfades", "skipdoors", "slots",
+            ]
+        );
     }
 }

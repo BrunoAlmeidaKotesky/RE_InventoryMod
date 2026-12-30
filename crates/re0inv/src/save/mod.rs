@@ -992,6 +992,56 @@ mod tests {
         }
     }
 
+    /// With `SaveNeedsRibbon=1` the key costs what a typewriter does: one when
+    /// the screen ends, the same one out of the save on each load, and with
+    /// none in the bag there is nothing to pay with.
+    #[cfg(feature = "saveanywhere")]
+    #[test]
+    fn a_save_made_with_the_key_costs_one_ribbon_when_asked_to() {
+        use crate::feature::save_anywhere::{ask_for_a_ribbon, can_pay, is_a_ribbon_lent, lend_to, settle_with};
+
+        let _turn = serial();
+        for (at, count) in [(1, 3), (1, 1), (9, 2), (9, 1)] {
+            let mut game = game_with_ribbons("costs", &[(at, count)]);
+            let left = i64::from(count) - 1;
+            let ribbons = |game: &Game| all_of_it(game).iter().filter(|i| i.id == RIBBON).map(|i| i64::from(i.count)).sum::<i64>();
+
+            assert_eq!(can_pay(Some(view_of(game.owner, FIRST))), Ok(()));
+            ask_for_a_ribbon(true);
+            lend_to(Some(view_of(game.owner, FIRST)));
+            ask_for_a_ribbon(false);
+            assert!(!is_a_ribbon_lent());
+
+            game.saves();
+            assert!(game_takes_one(game.owner, FIRST, RIBBON));
+            settle_with(Some(view_of(game.owner, FIRST)));
+            assert_eq!(ribbons(&game), left, "going on, {count} at {at}");
+            assert_eq!(can_pay(Some(view_of(game.owner, FIRST))).is_ok(), left > 0);
+
+            game.loads();
+            assert!(game_takes_one(game.owner, FIRST, RIBBON));
+            assert_eq!(ribbons(&game), left, "loaded, {count} at {at}");
+        }
+
+        assert!(can_pay(None).is_err());
+    }
+
+    /// Asking whether there is a ribbon is only asking.
+    #[cfg(feature = "saveanywhere")]
+    #[test]
+    fn looking_for_a_ribbon_changes_nothing_in_the_bag() {
+        use crate::feature::save_anywhere::can_pay;
+
+        let _turn = serial();
+        for piles in [&[(9, 1)][..], &[(1, 2)], &[]] {
+            let game = game_with_ribbons("looks", piles);
+            let before = all_of_it(&game);
+
+            assert_eq!(can_pay(Some(view_of(game.owner, FIRST))).is_ok(), !piles.is_empty());
+            assert_eq!(all_of_it(&game), before);
+        }
+    }
+
     /// Closed without choosing a slot, and then a typewriter: the key leaves
     /// nothing behind that would make that one free.
     #[cfg(feature = "saveanywhere")]

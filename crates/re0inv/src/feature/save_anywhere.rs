@@ -76,6 +76,11 @@
 //! With no ribbon in the bag the game takes nothing and nothing is added. A
 //! typewriter goes on costing what it always has.
 //!
+//! `SaveNeedsRibbon=1` is for players who want the key to cost what a
+//! typewriter does. Then nothing is added, so the one the game takes is the
+//! player's own, and with none in the bag the screen does not open: the
+//! typewriter asks the same question of the same bag (`0x0057AD33`).
+//!
 //! # Which thread, and when
 //!
 //! The key is read on the mod's polling thread, which only raises a flag. The
@@ -92,7 +97,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use crate::core::config::key_name;
+use crate::core::config::{key_name, SaveAnywhereConfig};
 use crate::core::logging::{log_debug, log_info, log_warn};
 use crate::debug::memory;
 use crate::game::addresses::Addresses;
@@ -185,25 +190,35 @@ static LAST_ROOM: AtomicI32 = AtomicI32::new(-1);
 static RIBBONS_HAD: AtomicI32 = AtomicI32::new(NOTHING_LENT);
 const NOTHING_LENT: i32 = -1;
 
+/// Whether the key costs a ribbon, as a typewriter does.
+static NEEDS_RIBBON: AtomicBool = AtomicBool::new(false);
+
 /// Refusals written to the log before going quiet.
 static REFUSALS: AtomicUsize = AtomicUsize::new(0);
 const REFUSAL_LIMIT: usize = 20;
 
-/// Switches the feature on. `key` is the virtual-key code that asks for it.
+/// Switches the feature on.
 ///
 /// # Safety
 /// The addresses must belong to the build actually running, and its code
 /// section must be decrypted.
-pub unsafe fn enable(addresses: &Addresses, key: i32) {
+pub unsafe fn enable(addresses: &Addresses, config: &SaveAnywhereConfig) {
     LABEL_HOLDER.store(addresses.save_label_holder, Ordering::Relaxed);
     SET_ROOM_PHASE.store(addresses.set_room_phase, Ordering::Relaxed);
-    KEY.store(key, Ordering::Relaxed);
+    KEY.store(config.key, Ordering::Relaxed);
+    ask_for_a_ribbon(config.needs_ribbon);
     ENABLED.store(true, Ordering::Relaxed);
 
     log_info!(
-        "Save anywhere: {} on the keyboard, or both sticks clicked together.",
-        key_name(key)
+        "Save anywhere: {} on the keyboard, or both sticks clicked together. {}",
+        key_name(config.key),
+        if config.needs_ribbon { "It takes one ink ribbon." } else { "It takes no ink ribbon." }
     );
+}
+
+/// Sets whether the key costs a ribbon.
+pub(crate) fn ask_for_a_ribbon(needed: bool) {
+    NEEDS_RIBBON.store(needed, Ordering::Relaxed);
 }
 
 /// The key that asks for a save, while the feature is on.
@@ -322,6 +337,9 @@ fn run() {
 
         let allowed = play::at_rest().and_then(|manager| {
             play::fit_to_be_saved()?;
+            if NEEDS_RIBBON.load(Ordering::Relaxed) {
+                can_pay(accessor::view_of_played())?;
+            }
             Ok(manager)
         });
         let manager = match allowed {
@@ -352,6 +370,16 @@ fn run() {
     });
 }
 
+/// Whether there is a ribbon for the game to take, given the bag it is handed
+/// for the played character, and if not, why, in words for the log.
+pub(crate) fn can_pay(played: Option<*mut Bag>) -> Result<(), &'static str> {
+    match played.and_then(|view| registry::with_view(view, |window| window.store().total_count(RIBBON))) {
+        Some(count) if count > 0 => Ok(()),
+        Some(_) => Err("the player has no ink ribbon, and SaveNeedsRibbon=1 asks for one"),
+        None => Err("the bag could not be reached to look for an ink ribbon"),
+    }
+}
+
 /// Gives the played character one ribbon more for the game to take, if they
 /// carry any.
 fn lend_a_ribbon() {
@@ -365,6 +393,11 @@ fn lend_a_ribbon() {
 
 /// The same, given the bag the game is handed for that character.
 pub(crate) fn lend_to(played: Option<*mut Bag>) {
+    if NEEDS_RIBBON.load(Ordering::Relaxed) {
+        log_debug!("Save anywhere: the game takes one of the player's ribbons for this.");
+        return;
+    }
+
     match played.and_then(|view| registry::with_view(view, lend)).flatten() {
         Some(had) => {
             RIBBONS_HAD.store(had, Ordering::Relaxed);
